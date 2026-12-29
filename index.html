@@ -27,6 +27,18 @@
   #tabs { display: flex; flex-wrap: wrap; gap: 6px; }
   #tabs button[aria-pressed="true"] { background: var(--route); border-color: var(--route); color: #06202b; font-weight: 600; }
 
+  .bar { display: flex; flex-wrap: wrap; gap: 6px; }
+  #note { overflow-wrap: anywhere; }
+  #undo { margin-top: 8px; }
+  #savedBox { margin: 12px 0 18px; }
+  #saveForm { display: flex; gap: 8px; margin-top: 8px; }
+  #saveName { flex: 1; min-width: 0; height: 38px; padding: 0 9px; font: inherit; font-size: 16px; color: var(--text); background: var(--field); border: 1px solid var(--line); border-radius: 5px; }
+  .touch #saveName { height: 44px; }
+  #savedList { list-style: none; margin: 10px 0 0; padding: 0; }
+  #savedList li { display: flex; align-items: center; gap: 8px; padding: 6px 0; border-top: 1px solid var(--line); }
+  #savedList span { flex: 1; min-width: 0; color: var(--text); overflow-wrap: anywhere; }
+  #savedList small { display: block; color: var(--muted); }
+  #form label[hidden] { display: none; }
   #form { display: grid; grid-template-columns: 1fr 1fr; gap: 12px; }
   #form label { color: var(--muted); font-size: 13px; align-self: end; }
   #form input, #form select { display: block; width: 100%; height: 38px; margin-top: 3px; padding: 0 9px; font: 16px Consolas, ui-monospace, monospace;
@@ -128,6 +140,17 @@
   <h1>CAP Search Planner</h1>
   <div id="tabs" role="group" aria-label="Search type"></div>
   <h2 id="title"></h2>
+  <div class="bar">
+    <button id="saveAs">Save as</button><button id="copyLink">Copy link</button><button id="example">Load example</button><button id="clear">Clear</button>
+  </div>
+  <p class="hint" id="note" role="status"></p>
+  <button id="undo" hidden>Undo</button>
+  <details id="savedBox">
+    <summary id="savedTitle">Saved searches</summary>
+    <form id="saveForm"><input id="saveName" aria-label="Name for this search" placeholder="Name for this search" maxlength="40" autocomplete="off"><button>Save</button></form>
+    <ul id="savedList"></ul>
+    <p>Saved in this browser on this device only. Clearing website data erases them, and Safari may do so if you do not open the planner for a week. To keep or share a search, use Copy link. Anyone with the link can see the search.</p>
+  </details>
   <div id="form"></div>
   <p id="summary"></p>
   <p class="hint" id="warn" role="status"></p>
@@ -157,6 +180,7 @@
     <p>To use a copied route, open FPL on ForeFlight's Maps page, tap Edit and paste.</p>
   </details>
 
+  <section id="results" hidden>
   <h2>Waypoints and path</h2>
   <div id="elevKey" hidden><div class="bar"></div><div class="ends"><span id="elevLow"></span><span id="elevHigh"></span></div></div>
   <table>
@@ -166,6 +190,7 @@
   <p class="hint" id="elevMsg" role="status"></p>
   <button id="elevRetry" hidden style="margin-top:8px">Retry elevations</button>
   <p class="hint">The export lists waypoints in this order. Select a waypoint to highlight the leg that leaves it. Labels that would overlap are hidden until you zoom in.</p>
+  </section>
 
   <details>
     <summary>Import to ForeFlight</summary>
@@ -209,6 +234,40 @@ const crs3 = v => String(mod(Math.round(v))).padStart(3, '0');
 const chain = pts => pts.map((p, i) => ({ ...p, next: i < pts.length - 1 ? i + 1 : null }));
 const total = pts => pts.reduce((s, p) => s + (p.next == null ? 0 : distance(p, pts[p.next])), 0);
 
+/* ================= Magnetic variation =================
+   NOAA World Magnetic Model 2025, good from 2025 to the end of 2029. Coefficients run n = 0..12, m = 0..n. */
+const WMM = {
+  g: [0,-29351.8,-1410.8,-2556.6,2951.1,1649.3,1361,-2404.1,1243.8,453.6,895,799.5,55.7,-281.1,12.1,-233.2,368.9,187.2,-138.7,-142,20.9,64.4,63.8,76.9,-115.7,-40.9,14.9,-60.7,79.5,-77,-8.8,59.3,15.8,2.5,-11.1,14.2,23.2,10.8,-17.5,2,-21.7,16.9,15,-16.8,0.9,4.6,7.8,3,-0.2,-2.5,-13.1,2.4,8.6,-8.7,-12.9,-1.3,-6.4,0.2,2,-1,-0.6,-0.9,1.5,0.9,-2.7,-3.9,2.9,-1.5,-2.5,2.4,-0.6,-0.1,-0.6,-0.1,1.1,-1,-0.2,2.6,-2,-0.2,0.3,1.2,-1.3,0.6,0.6,0.5,-0.1,-0.4,-0.2,-1.3,-0.7],
+  h: [0,0,4545.4,0,-3133.6,-815.1,0,-56.6,237.5,-549.5,0,278.6,-133.9,212,-375.6,0,45.4,220.2,-122.9,43,106.1,0,-18.4,16.8,48.8,-59.8,10.9,72.7,0,-48.9,-14.4,-1,23.4,-7.4,-25.1,-2.3,0,7.1,-12.6,11.4,-9.7,12.7,0.7,-5.2,3.9,0,-24.8,12.2,8.3,-3.3,-5.2,7.2,-0.6,0.8,10,0,3.3,0,2.4,5.3,-9.1,0.4,-4.2,-3.8,0.9,-9.1,0,0,2.9,-0.6,0.2,0.5,-0.3,-1.2,-1.7,-2.9,-1.8,-2.3,0,-1.3,0.7,1,-1.4,0,0.6,-0.1,0.8,0.1,-1,0.1,0.2],
+  dg: [0,12,9.7,-11.6,-5.2,-8,-1.3,-4.2,0.4,-15.6,-1.6,-2.4,-6,5.6,-7,0.6,1.4,0,0.6,2.2,0.9,-0.2,-0.4,0.9,1.2,-0.9,0.3,0.9,0,-0.1,-0.1,0.5,-0.1,-0.8,-0.8,0.8,-0.1,0.2,0,0.5,-0.1,0.3,0.2,0,0.2,0,-0.1,0.1,0.3,-0.3,0,0.3,-0.1,0.1,-0.1,0.1,0,0.1,0.1,0,-0.3,0,-0.1,-0.1,0,0,0,0,0,0,0,-0.1,0,0,-0.1,-0.1,-0.1,-0.1,0,0,0,0,0,0,0.1,0,0,0,-0.1,0,-0.1],
+  dh: [0,0,-21.5,0,-27.7,-12.1,0,4,-0.3,-4.1,0,-1.1,4.1,1.6,-4.4,0,-0.5,2.2,0.4,1.7,1.9,0,0.3,-1.6,-0.4,0.9,0.7,0.9,0,0.6,0.5,-0.8,0,-1,0.6,-0.2,0,-0.2,0.5,-0.4,0.4,-0.5,-0.6,0.3,0.2,0,-0.3,0.3,-0.3,0.3,0.2,-0.1,-0.2,0.4,0.1,0,0,0,-0.2,0.1,-0.1,0.1,0,-0.1,0.2,0,0,0,0.1,0,0.1,0,0,0.1,0,0,0,0,0,0,0,-0.1,0.1,0,0,0,0,0,0,0,-0.1]
+};
+/* Degrees, east positive, at sea level unless km is given. */
+function magneticVariation(lat, lon, year = 1970 + Date.now() / 31556952000, km = 0) {
+  const f = 1 / 298.257223563, e2 = f * (2 - f), p = rad(lat), l = rad(lon), dt = year - 2025;
+  const N = 6378.137 / Math.sqrt(1 - e2 * Math.sin(p) ** 2), x = (N + km) * Math.cos(p), z = (N * (1 - e2) + km) * Math.sin(p);
+  const r = Math.hypot(x, z), ct = z / r, st = x / r, P = [1], D = [0], at = (n, m) => n * (n + 1) / 2 + m;
+  let north = 0, east = 0, down = 0;
+  for (let n = 1; n <= 12; n++) for (let m = 0, scale = (6371.2 / r) ** (n + 2); m <= n; m++) {
+    const i = at(n, m), a = at(n - 1, m), b = at(n - 2, m);
+    if (m === n) {
+      const k = n === 1 ? 1 : Math.sqrt(1 - 1 / (2 * n)), q = at(n - 1, n - 1);
+      P[i] = k * st * P[q]; D[i] = k * (st * D[q] + ct * P[q]);
+    } else {
+      const k = Math.sqrt(n * n - m * m), s = m <= n - 2 ? Math.sqrt((n - 1) ** 2 - m * m) : 0;
+      P[i] = ((2 * n - 1) * ct * P[a] - (s && s * P[b])) / k;
+      D[i] = ((2 * n - 1) * (ct * D[a] - st * P[a]) - (s && s * D[b])) / k;
+    }
+    const g = WMM.g[i] + dt * WMM.dg[i], h = WMM.h[i] + dt * WMM.dh[i], c = Math.cos(m * l), s = Math.sin(m * l);
+    north += scale * (g * c + h * s) * D[i];
+    east += scale * m * (g * s - h * c) * P[i] / st;
+    down -= scale * (n + 1) * (g * c + h * s) * P[i];
+  }
+  const tilt = Math.asin(ct) - p;
+  return deg(Math.atan2(east, north * Math.cos(tilt) - down * Math.sin(tilt)));
+}
+const varText = d => `${Math.abs(d).toFixed(1)}° ${d < 0 ? 'W' : 'E'}`;
+
 /* ================= Input helpers ================= */
 /* Reads 41 00.46N, 4100.46N, 41°00.46'N, 41 00 27.6N, 410027.6N, N41 00.46, 41.00767N and 41.00767 (or -72.54783).
    tidy is the same entry with its spacing added, for run-together digits. */
@@ -245,9 +304,10 @@ const text = (k, label, def, opt = {}) => ({ k, label, def, type: 'text', ...opt
 const pick = (k, label, def, options) => ({ k, label, def, type: 'select', options });
 const place = (k, title, lat, lon, opt = {}) => [
   { type: 'sub', title, pos: k },
-  { k: k + 'Lat', label: 'Latitude', def: String(lat), type: 'lat', ...opt },
-  { k: k + 'Lon', label: 'Longitude', def: String(lon), type: 'lon', ...opt }];
-const variation = [num('mv', 'Magnetic variation, degrees', 13, 0, 180), pick('mvDir', 'Variation direction', 'W', { E: 'East', W: 'West' })];
+  { k: k + 'Lat', label: 'Latitude', def: '', ex: String(lat), type: 'lat', ...opt },
+  { k: k + 'Lon', label: 'Longitude', def: '', ex: String(lon), type: 'lon', ...opt }];
+const variation = [{ ...pick('mvMode', 'Magnetic variation', 'auto', { auto: 'Automatic', manual: 'Enter my own' }), wide: true },
+  num('mv', 'Variation, degrees', '', 0, 180, { own: true }), { ...pick('mvDir', 'Variation direction', 'W', { E: 'East', W: 'West' }), own: true }];
 const magVar = v => v.mvDir === 'E' ? v.mv : -v.mv;       // east positive
 
 /* ================= The five searches, one per worksheet =================
@@ -298,7 +358,7 @@ const SEARCHES = {
       ...[['CCC', 'Start', '40.93', '-72.8'], ['TALMAGE', 'First Turn', '40.958', '-72.717'], ['21N', 'Second Turn', '40.987', '-72.519'], ['49Y', 'End', '41.056', '-72.36']]
         .flatMap(([n, d, la, lo], i) => [
           ...place('w' + i, `Waypoint ${i + 1}${i > 1 ? ' (optional)' : ''}`, la, lo, { optional: i > 1 }),
-          text(`w${i}Name`, 'Name', n), text(`w${i}Desc`, 'Description', d)])
+          text(`w${i}Name`, 'Name', '', { ex: n }), text(`w${i}Desc`, 'Description', '', { ex: d })])
     ],
     compute(v) {
       const wp = [];
@@ -445,7 +505,51 @@ document.documentElement.classList.toggle('touch', touch);
 /* ================= State ================= */
 const defaults = s => Object.fromEntries(s.fields.filter(f => f.k).map(f => [f.k, f.def]));
 const entries = Object.fromEntries(Object.entries(SEARCHES).map(([id, s]) => [id, defaults(s)]));   // each search keeps its own entries
-let current = 'sector', plan = null, active = 0, picking = null, elevSeq = 0, elevTimer;
+let current = 'sector', plan = null, draft = {}, active = 0, picking = null, elevSeq = 0, elevTimer;
+
+/* ================= Saved searches and links =================
+   Everything stays in this browser. A link carries the entries after its #, which browsers do not send to the web server. */
+const store = {
+  get(k) { try { return JSON.parse(localStorage.getItem('cap-search.' + k)); } catch (e) { return null; } },
+  set(k, v) { try { localStorage.setItem('cap-search.' + k, JSON.stringify(v)); return true; } catch (e) { return false; } }
+};
+const examples = s => Object.fromEntries(s.fields.filter(f => f.k).map(f => [f.k, f.ex ?? f.def]));
+const isSearch = id => Object.keys(SEARCHES).includes(id);
+/* Stored and linked entries are only trusted for known boxes, plain text and listed choices. */
+const checked = (id, data) => Object.fromEntries(SEARCHES[id].fields.filter(f => f.k).map(f => {
+  const x = data?.[f.k];
+  return [f.k, typeof x === 'string' && x.length <= 200 && (f.type !== 'select' || Object.keys(f.options).includes(x)) ? x : f.def];
+}));
+const savedSearches = () => { const a = store.get('saved'); return Array.isArray(a) ? a.filter(s => s && isSearch(s.id) && typeof s.name === 'string') : []; };
+const NO_STORE = 'This browser is not letting the planner save. Use Copy link to keep this search.';
+let undoTo = null, storeFailed = false;
+function autosave() {
+  const ok = store.set('entries', { current, entries });
+  if (!ok && !storeFailed) say(NO_STORE);
+  storeFailed = !ok;
+}
+function say(text, undo = null) { $('note').textContent = text; undoTo = undo; $('undo').hidden = !undo; }
+/* Runs a change that replaces entries or saved searches, and offers to undo it. */
+function change(text, run) {
+  const before = { current, entries: JSON.parse(JSON.stringify(entries)), saved: savedSearches() };
+  if (run() === false) say(NO_STORE); else say(text, before);
+  drawSaved();
+}
+function drawSaved() {
+  const list = savedSearches();
+  $('savedTitle').textContent = list.length ? `Saved searches (${list.length})` : 'Saved searches';
+  $('savedList').innerHTML = list.map((s, i) => `<li><span>${esc(s.name)}<small>${SEARCHES[s.id].tab}, ${esc(new Date(s.when).toLocaleDateString())}</small></span>
+    <button data-open="${i}" aria-label="Open ${esc(s.name)}">Open</button><button data-delete="${i}" aria-label="Delete ${esc(s.name)}">Delete</button></li>`).join('');
+}
+function openEntries(id, data) { entries[id] = checked(id, data); show(id); }
+const linkText = () => location.href.split(/[?#]/)[0] + '#' + new URLSearchParams({ search: current, ...entries[current], end: '1' });
+function openLink() {
+  if (!location.hash.startsWith('#search=')) return;
+  const p = new URLSearchParams(location.hash.slice(1)), id = p.get('search');
+  history.replaceState(null, '', location.href.split('#')[0]);            // so a reload keeps later edits
+  if (!isSearch(id) || p.get('end') !== '1') return say('That link is incomplete, so it was not opened. Ask for it again.');     // cut-off links could hold wrong numbers
+  change('Opened the search from the link.', () => openEntries(id, Object.fromEntries(p)));
+}
 
 /* ================= Map ================= */
 let map, layers, handleLayer, onChart = false, tags = [], arrows = [];
@@ -464,7 +568,7 @@ if (window.L) {
     if (g.getImageData(0, 0, 32, 32).data.every(v => v > 245)) tile.style.visibility = 'hidden';
   });
   const terminal = L.layerGroup([faa('VFR_Sectional', 8), tac]);
-  map = L.map('map', { layers: [satellite], maxZoom: 19, zoomSnap: 0.5 }).setView([41, -72.5], 11);
+  map = L.map('map', { layers: [satellite], maxZoom: 19, zoomSnap: 0.5 }).setView([39.5, -98.35], 4);
   L.control.layers({
     'Satellite with roads': satellite, 'Satellite only': esri('World_Imagery'), 'Streets': esri('World_Street_Map'),
     'Topographic': esri('World_Topo_Map'), 'FAA VFR sectional': sectional, 'FAA terminal area chart': terminal
@@ -534,9 +638,11 @@ function declutter() {
 function drawHandles() {
   if (!map) return;
   handleLayer.clearLayers();
-  plan.handles.forEach(h => {
-    const v = plan.values;
-    L.marker([v[h.pos + 'Lat'], near(v[h.pos + 'Lon'], plan.points[0].lon)], { draggable: true, zIndexOffset: 1000, title: `Drag to move ${h.label}`,
+  // Before there is a plan, show the places entered so far.
+  const v = plan ? plan.values : draft, list = plan ? plan.handles : SEARCHES[current].fields.filter(f => f.pos && v[f.pos + 'Lat'] != null && v[f.pos + 'Lon'] != null)
+    .map(f => ({ pos: f.pos, label: f.title.replace(' (optional)', '') }));
+  list.forEach(h => {
+    L.marker([v[h.pos + 'Lat'], near(v[h.pos + 'Lon'], plan ? plan.points[0].lon : v[h.pos + 'Lon'])], { draggable: true, zIndexOffset: 1000, title: `Drag to move ${h.label}`,
       icon: L.divIcon({ className: '', html: `<div class="handle"><b>${esc(h.label)}</b></div>`, iconSize: [0, 0] }) })
       .on('drag', e => { movePlace(h.pos, e.target.getLatLng()); update({ fit: false, handles: false }); })
       .on('dragend', () => update({ fit: false })).addTo(handleLayer);
@@ -554,6 +660,7 @@ function setPicking(pos) {
   document.querySelectorAll('.pick').forEach(b => { const on = b.dataset.pos === pos; b.setAttribute('aria-pressed', on); b.textContent = on ? (touch ? 'Tap the map' : 'Click the map') : 'Pick on map'; });
 }
 function movePlace(pos, ll) {
+  say('');
   const w = ll.wrap();
   [['Lat', formatCoord(w.lat, true)], ['Lon', formatCoord(w.lng, false)]].forEach(([s, t]) => { entries[current][pos + s] = t; $('f-' + pos + s).value = t; });
 }
@@ -566,17 +673,18 @@ function drawForm() {
     const input = f.type === 'select'
       ? `<select id="${id}" data-k="${f.k}">${Object.entries(f.options).map(([o, t]) => `<option value="${o}"${o === val ? ' selected' : ''}>${t}</option>`).join('')}</select>`
       : `<input id="${id}" data-k="${f.k}" value="${esc(val)}" autocomplete="off" spellcheck="false"${f.type === 'num' ? ' inputmode="decimal"' : ''} aria-describedby="${id}-e">`;
-    return `<label${f.wide ? ' class="wide"' : ''}>${f.label}${input}<span class="err" id="${id}-e"></span></label>`;
+    return `<label${f.wide ? ' class="wide"' : ''}${f.own ? ' data-own' : ''}>${f.label}${input}<span class="err" id="${id}-e"></span></label>`;
   }).join('');
-  if (kbOn) kbInputs().forEach(kbPrepare);
+  if (kbOn) $('form').querySelectorAll('input').forEach(kbPrepare);
 }
 function readForm() {
-  const v = {}; let ok = true;
+  const v = {}, own = entries[current].mvMode === 'manual'; let ok = true, blank = false;
+  document.querySelectorAll('#form [data-own]').forEach(l => { l.hidden = !own; });
   for (const f of SEARCHES[current].fields) {
-    if (!f.k) continue;
+    if (!f.k || (f.own && !own)) continue;
     const raw = entries[current][f.k].trim(); let err = '';
     if (f.type === 'lat' || f.type === 'lon') {
-      if (!raw && f.optional) v[f.k] = null;
+      if (!raw) { v[f.k] = null; if (!f.optional) blank = true; }
       else { const r = parseCoord(raw, f.type === 'lat'); v[f.k] = r.v; err = r.err || ''; }
     } else if (f.type === 'num') {
       const n = raw === '' ? NaN : Number(raw); v[f.k] = n;
@@ -585,7 +693,12 @@ function readForm() {
     if (f.type !== 'select') { $(`f-${f.k}-e`).textContent = err; $('f-' + f.k).setAttribute('aria-invalid', !!err); }
     if (err) ok = false;
   }
-  return ok ? v : null;
+  // Variation comes from the first place in the search, for today's date.
+  const at = SEARCHES[current].fields.find(f => f.pos).pos, lat = v[at + 'Lat'], lon = v[at + 'Lon'];
+  const calc = $('f-mvMode') && lat != null && lon != null ? magneticVariation(lat, lon) : null;
+  if ($('f-mvMode')) $('f-mvMode').options[0].textContent = calc == null ? 'Automatic' : `Automatic (${varText(calc)})`;
+  if (!own && calc != null) { v.mv = Math.round(Math.abs(calc) * 10) / 10; v.mvDir = calc < 0 ? 'W' : 'E'; }
+  return { v, ok, blank, calc };
 }
 /* Same color scale as the workbook: green at the lowest, yellow at the median, red at the highest. */
 function elevationScale(points) {
@@ -615,20 +728,36 @@ function drawTable() {
   }).join('');
 }
 function setActive(i) {
-  if (plan.points[i].next == null) return;
+  if (!plan || plan.points[i].next == null) return;
   active = i; drawPath();
   document.querySelectorAll('#wps tr').forEach((tr, n) => { tr.classList.toggle('on', n === i); tr.querySelector('button')?.setAttribute('aria-pressed', n === i); });
 }
+function clearPlan() {
+  plan = null; tags = []; arrows = [];
+  if (map) layers.clearLayers();
+  ['summary', 'routeNote', 'packMsg', 'routeText', 'coordText', 'elevMsg'].forEach(id => { $(id).textContent = ''; });
+  $('wps').innerHTML = ''; $('results').hidden = true;
+}
 function update({ fit = true, handles = true } = {}) {
+  autosave();
   clearTimeout(entryTimer); entryTimer = 0;
   clearTimeout(elevTimer); elevSeq++;
   $('elevRetry').hidden = true;
-  const values = readForm(), next = values && SEARCHES[current].compute(values);
+  const { v: values, ok, blank, calc } = readForm(), next = ok && !blank ? SEARCHES[current].compute(values) : null, first = !plan;
+  draft = values;
   const bad = !next || next.error;
-  document.querySelectorAll('.exports button').forEach(b => { b.disabled = !!bad; });
+  document.querySelectorAll('.exports button, #copyLink').forEach(b => { b.disabled = !!bad; });
   $('fplMsg').textContent = '';
-  $('warn').textContent = !next ? 'Fix the highlighted entry. The map and table show the last valid plan.' : next.error || next.warn || '';
-  if (bad) return;
+  const notes = [next ? next.error || next.warn : !ok ? 'Fix the highlighted entry.' : 'Enter the missing latitude and longitude, or use Pick on map.'];
+  if (!next && plan) notes.push('The map and table show the last valid plan.');
+  if (calc != null) {
+    const off = Math.abs(mod(magVar(values) - calc + 180) - 180);
+    if (entries[current].mvMode === 'manual' && off > 2) notes.push(`The variation you entered is ${off.toFixed(0)}° away from the ${varText(calc)} calculated for this location.`);
+    if (entries[current].mvMode === 'auto' && new Date().getUTCFullYear() > 2029) notes.push('The built-in magnetic model has expired. Enter the variation from a current chart.');
+  }
+  $('warn').textContent = notes.filter(Boolean).join(' ');
+  if (bad) { if (first) { clearPlan(); if (handles) drawHandles(); } return; }
+  $('results').hidden = false;
   plan = { ...next, values };
   if (!plan.points[active] || plan.points[active].next == null) active = 0;
   $('summary').textContent = plan.summary;
@@ -639,13 +768,13 @@ function update({ fit = true, handles = true } = {}) {
   drawPack();
   drawTable();
   if (handles) drawHandles();
-  if (fit) fitMap();
+  if (fit || first) fitMap();
   drawPath();
   $('elevMsg').textContent = 'Loading elevations…';
   elevTimer = setTimeout(loadElevations, 500);
 }
 function show(id) {
-  current = id; active = 0;
+  current = id; active = 0; plan = null;
   setPicking(null);
   document.querySelectorAll('#tabs button').forEach(b => b.setAttribute('aria-pressed', b.dataset.id === id));
   $('title').textContent = SEARCHES[id].title;
@@ -720,10 +849,15 @@ const commit = () => { if (entryTimer) update(); };
 $('form').addEventListener('input', e => {
   const k = e.target.dataset.k; if (!k) return;
   entries[current][k] = e.target.value;
+  if (k === 'mvMode' && e.target.value === 'manual' && !entries[current].mv && draft.mv != null) {     // start from the calculated value
+    entries[current].mv = String(draft.mv); entries[current].mvDir = draft.mvDir;
+    $('f-mv').value = draft.mv; $('f-mvDir').value = draft.mvDir;
+  }
+  say(''); autosave();
   clearTimeout(entryTimer); entryTimer = 0;
   if (/L(at|on)$/.test(k) && !/[NSEW]\s*$/i.test(e.target.value)) {
     entryTimer = setTimeout(commit, 1500);
-    document.querySelectorAll('.exports button').forEach(b => { b.disabled = true; });      // the plan is out of date until then
+    document.querySelectorAll('.exports button, #copyLink').forEach(b => { b.disabled = true; });      // the plan is out of date until then
   } else update();
 });
 $('form').addEventListener('focusout', commit);
@@ -865,7 +999,7 @@ const KB = {
   abc: ['1 2 3 4 5 6 7 8 9 0 °', 'Q W E R T Y U I O P back', 'A S D F G H J K L next', 'shift Z X C V B N M . / shift', `num space ' " hide`],
   num: ['1 2 3 N S back', '4 5 6 E W next', '7 8 9 . , -', `abc 0 ° ' " hide`]
 };
-const kbInputs = () => [...$('form').querySelectorAll('input')];
+const kbInputs = () => [...$('form').querySelectorAll('input')].filter(i => !i.closest('[hidden]'));
 const kbIsCoord = () => /L(at|on)$/.test(kbField?.dataset.k);
 function kbDraw() {
   const svg = d => `<svg viewBox="0 0 24 24" aria-hidden="true"><path d="${d}"/></svg>`, last = kbInputs().pop() === kbField;
@@ -921,7 +1055,7 @@ const kbLabel = () => { $('kbMode').textContent = kbOn ? 'System Keyboard' : 'Av
 function kbSetMode(aviation) {
   kbOn = aviation; kbLabel();
   try { localStorage.setItem('keyboard', aviation ? 'aviation' : 'system'); } catch (e) { /* storage is off */ }
-  kbInputs().forEach(kbPrepare);
+  $('form').querySelectorAll('input').forEach(kbPrepare);
 }
 function kbPrepare(i) {
   const usual = SEARCHES[current].fields.find(f => f.k === i.dataset.k).type === 'num' ? 'decimal' : 'text';
@@ -963,7 +1097,39 @@ if (kbAble) {
   addEventListener('resize', () => { if (kbField) { kbSize(); fitMap(); } });
 }
 
-show('sector');
+$('saveAs').onclick = () => { $('savedBox').open = true; $('saveName').focus(); };
+$('saveForm').onsubmit = e => {
+  e.preventDefault();
+  const name = $('saveName').value.trim(); if (!name) return $('saveName').focus();
+  const list = savedSearches(), old = list.findIndex(s => s.name.toLowerCase() === name.toLowerCase());
+  const item = { name, id: current, when: Date.now(), entries: { ...entries[current] } };
+  change(old < 0 ? `Saved "${name}".` : `Replaced "${name}".`, () => { if (old < 0) list.unshift(item); else list[old] = item; return store.set('saved', list); });
+  $('saveName').value = ''; $('saveName').blur();
+};
+$('savedList').onclick = e => {
+  const b = e.target.closest('button'); if (!b) return;
+  const list = savedSearches(), s = list[b.dataset.open ?? b.dataset.delete]; if (!s) return drawSaved();
+  if (b.dataset.open) change(`Opened "${s.name}".`, () => openEntries(s.id, s.entries));
+  else change(`Deleted "${s.name}".`, () => { list.splice(+b.dataset.delete, 1); return store.set('saved', list); });
+};
+$('undo').onclick = () => {
+  const u = undoTo; if (!u) return;
+  Object.assign(entries, u.entries); store.set('saved', u.saved);
+  show(u.current); say('Undone.'); drawSaved();
+};
+$('example').onclick = () => change(`${SEARCHES[current].tab} example loaded.`, () => openEntries(current, { ...examples(SEARCHES[current]), tag: entries[current].tag }));
+$('clear').onclick = () => change(`${SEARCHES[current].tab} cleared.`, () => openEntries(current, {}));
+$('copyLink').onclick = async () => {
+  const link = linkText();
+  say(await copyText(link) ? 'Link copied. Anyone who has it can see this search.' : 'Copying was blocked. Select and copy this link: ' + link);
+};
+addEventListener('hashchange', openLink);
+addEventListener('storage', drawSaved);                                   // saved in another tab
+
+const last = store.get('entries');
+if (last) for (const id of Object.keys(SEARCHES)) entries[id] = checked(id, last.entries?.[id]);
+show(isSearch(last?.current) ? last.current : 'sector');
+drawSaved(); openLink();
 </script>
 </body>
 </html>
