@@ -29,6 +29,8 @@
     background: var(--bg); border: 1px solid var(--line); border-top: 0; box-shadow: 0 8px 24px rgba(0,0,0,.5); font-size: 13px; color: var(--muted); }
   #savedBox[hidden] { display: none; }
   #savedBox p { margin: 10px 0 0; }
+  #savedBox #savedAbout { margin-top: 8px; font-size: 13px; line-height: 1.4; color: var(--muted); }
+  #savedBox #savedMsg:empty { margin: 0; }
   h2 { font-size: 16px; margin: 24px 0 8px; }
   button { font: inherit; color: var(--text); background: #22364a; border: 1px solid var(--line); border-radius: 5px;
     padding: 7px 11px; cursor: pointer; }
@@ -163,7 +165,8 @@
   <button id="undo" type="button" aria-label="Undo" disabled><svg viewBox="0 0 24 24" width="17" height="17" aria-hidden="true"><path d="M9 14 4 9l5-5M4 9h10a6 6 0 0 1 0 12h-3" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/></svg><span class="long">Undo</span></button>
   <button id="savedBtn" type="button" aria-expanded="false" aria-controls="savedBox">Saved<span class="long"> Search Plans</span><span id="savedCount"></span></button>
   <div id="savedBox" hidden>
-    <form id="saveForm"><input id="saveName" aria-label="Name for this search" placeholder="Name for this search" maxlength="40" autocomplete="off"><button id="saveGo">Save</button></form>
+    <form id="saveForm"><input id="saveName" aria-label="Name for this search" aria-describedby="savedAbout" placeholder="Name for this search" maxlength="40" autocomplete="off"><button id="saveGo">Save</button></form>
+    <p id="savedAbout">Saved on this device only, in browser memory. Clearing cache or cookies will erase them.</p>
     <p id="savedMsg" role="status"></p>
     <ul id="savedList"></ul>
   </div>
@@ -351,11 +354,13 @@ const SEARCHES = {
       text('name', 'Name', 'CENTER', { wide: true }),
       num('course', 'Entry heading, degrees', 90, 0, 360), pick('ref', 'Heading reference', 'T', { M: 'Magnetic', T: 'True' }),
       ...variation,
-      num('leg', 'Leg length from center, NM', 2, 0.1, 100), num('sector', 'Sector angle, degrees', 45, 10, 90)
+      num('leg', 'Leg length from center, NM', 2, 0.1, 100), num('sector', 'Sector angle, degrees', 45, 10, 90),
+      num('turnOff', 'Turn point offset past track end, NM', 0.5, 0.1, 10, { wide: true })
     ],
     compute(v) {
       const mv = magVar(v), crsT = mod(v.ref === 'M' ? v.course + mv : v.course), paths = Math.round(180 / v.sector);
-      const tpc = (v.leg + 0.5) * Math.cos(rad(v.sector)) + v.leg / 2, f = n => n.toFixed(1), pts = [];
+      // Turn Points A and C are both the offset past the end of their track. B squares off the corner between them.
+      const out = v.leg + v.turnOff, ab = out * (1 - Math.cos(rad(v.sector))), f = n => n.toFixed(1), g = n => +n.toFixed(2), pts = [];
       const from = (b, d) => project(v.cLat, v.cLon, b, d);
       for (let j = 1; j <= paths; j++) {
         const c = mod(crsT + (j - 1) * (v.sector + 180)), m = crs3(c - mv), turn = mod(c + v.sector);
@@ -364,16 +369,16 @@ const SEARCHES = {
         pts.push({ name: 'CSP' + j, arrow: 0.3, desc: `Commence Search Point ${j}: ${f(v.leg)} NM before center, inbound ${m}°M`, ...from(c + 180, v.leg) });
         pts.push({ name: 'ESP' + j, desc: `Exit Search Point ${j}: ${f(v.leg)} NM past center, outbound ${m}°M`, ...from(c, v.leg) });
         if (j === paths) break;
-        const a = from(c, v.leg + 0.5);
-        pts.push({ name: 'TPA' + j, desc: `Turn Point A${j}: 0.5 NM past ESP${j}, turn right ${+v.sector.toFixed(1)}° to ${turnM}°M`, ...a });
-        pts.push({ name: 'TPB' + j, desc: `Turn Point B${j}: ${f(v.leg / 2)} NM on ${turnM}°M, then turn right 90°`, ...project(a.lat, a.lon, turn, v.leg / 2) });
-        pts.push({ name: 'TPC' + j, desc: `Turn Point C${j}: intercept inbound course ${backM}°M to CSP${j + 1}`, ...from(turn, tpc) });
+        const a = from(c, out);
+        pts.push({ name: 'TPA' + j, desc: `Turn Point A${j}: ${g(v.turnOff)} NM past ESP${j}, turn right ${+v.sector.toFixed(1)}° to ${turnM}°M`, ...a });
+        pts.push({ name: 'TPB' + j, desc: `Turn Point B${j}: ${g(ab)} NM on ${turnM}°M, then turn right 90°`, ...project(a.lat, a.lon, turn, ab) });
+        pts.push({ name: 'TPC' + j, desc: `Turn Point C${j}: ${g(v.turnOff)} NM before CSP${j + 1}, intercept inbound course ${backM}°M`, ...from(turn, out) });
       }
       const points = chain(pts);
       return { points, variation: mv, handles: [{ pos: 'c', label: v.name || 'Center' }],
         summary: `${paths} paths through the center, ${total(points).toFixed(1)} NM in total.`,
         warn: Math.abs(180 / v.sector - paths) > 0.0001 ? '180 must divide evenly by the sector degrees (for example 30, 45, 60 or 90).'
-          : tpc <= v.leg ? 'Sector too large: Turn Point C is not beyond the leg length.' : '' };
+          : ab < 0.25 ? `Turn Points A and B are only ${g(ab)} NM apart. For more room to turn, use a larger sector angle, leg length or turn point offset.` : '' };
     }
   },
 
@@ -558,8 +563,9 @@ SEARCHES.photo = {
 };
 
 /* ================= Polygon =================
-   Parallel tracks on the entry heading, starting on the side of the entry corner. Each track looks after a strip of the area and
-   runs as far as the area reaches anywhere in that strip, so slanted edges are covered too. */
+   Parallel tracks along the longest side, flown either way, or on a heading the user enters. They start on the side of the start
+   corner. Each track looks after a strip of the area and runs as far as the area reaches anywhere in that strip, so slanted edges
+   are covered too. Along the longest side, the direction and the start corner follow each other. */
 const MAX_CORNERS = 8;
 SEARCHES.polygon = {
   tab: 'Polygon', title: 'Polygon Search',
@@ -568,18 +574,35 @@ SEARCHES.polygon = {
     { type: 'all' },
     ...[['41 00.00N', '72 40.00W'], ['41 00.00N', '72 31.00W'], ['40 55.00N', '72 28.00W'], ['40 55.00N', '72 43.00W'], ['', ''], ['', ''], ['', ''], ['', '']]
       .flatMap(([la, lo], i) => place('p' + i, `Corner ${i + 1}`, la, lo, { when: e => i < +e.n })).map((f, i) => ({ ...f, when: e => Math.floor(i / 3) < +e.n })),
-    num('hdg', 'Entry heading, degrees', 90, 0, 360), pick('ref', 'Heading reference', 'T', { M: 'Magnetic', T: 'True' }),
-    { ...pick('start', 'Start at corner', '1', Object.fromEntries(Array.from({ length: MAX_CORNERS }, (_, i) => [i + 1, `Corner ${i + 1}`]))), wide: true },
+    { ...pick('dir', 'Direction of first track', 'a', { a: 'Along the longest side', b: 'Along the longest side, the other way', own: 'Enter my own heading' }), wide: true },
+    num('hdg', 'Entry heading, degrees', 90, 0, 360, { when: e => e.dir === 'own' }), { ...pick('ref', 'Heading reference', 'T', { M: 'Magnetic', T: 'True' }), when: e => e.dir === 'own' },
+    { ...pick('start', 'Start at corner', '1', Object.fromEntries(Array.from({ length: MAX_CORNERS }, (_, i) => [i + 1, `Corner ${i + 1}`]))), wide: true, upTo: e => +e.n },
     ...variation,
     num('space', 'Track spacing, NM', 1, 0.05, 50), num('turnOff', 'Turn point offset past track end, NM', 0.5, 0, 10)
   ],
+  /* A new direction moves the start to the corner it begins at. A heading of your own starts out as the one just flown. */
+  edited(e, k, was) {
+    if (+e.start > +e.n) e.start = '1';                    // that corner is gone
+    if (k !== 'dir' || !plan) return;
+    if (e.dir === 'own') { e.hdg = String(Math.round(plan.heading) || 360); e.ref = 'T'; return; }
+    const r = this.lay({ ...draft, dir: e.dir }); if (!r.error) e.start = String(r.best + 1);
+  },
   compute(v) {
-    const n = +v.n, mv = magVar(v), h = mod(v.ref === 'M' ? v.hdg + mv : v.hdg), mag = b => crs3(b - mv) + '°M', nm = x => +x.toFixed(2) + ' NM';
+    const r = this.lay(v), k0 = +v.start - 1;
+    if (r.error || v.dir === 'own' || r.best === k0) return r;
+    const dir = v.dir === 'a' ? 'b' : 'a', other = this.lay({ ...v, dir });
+    return other.best === k0 ? { ...other, sync: { dir } } : r;
+  },
+  lay(v) {
+    const n = +v.n, mv = magVar(v), mag = b => crs3(b - mv) + '°M', nm = x => +x.toFixed(2) + ' NM';
     const cs = Array.from({ length: n }, (_, i) => ({ lat: v[`p${i}Lat`], lon: v[`p${i}Lon`] })), k0 = +v.start - 1;
     if (k0 >= n) return { error: `This area has only ${n} corners. Choose a start corner from 1 to ${n}.` };
     const lon0 = cs[0].lon, f = frame({ lat: cs.reduce((s, c) => s + c.lat, 0) / n, lon: mod(cs.reduce((s, c) => s + near(c.lon, lon0), 0) / n + 540) - 180 });
-    // a runs along the entry heading and t to its right
-    const u = [Math.sin(rad(h)), Math.cos(rad(h))], q = cs.map(c => { const [x, y] = f.to(c); return { a: x * u[0] + y * u[1], t: x * u[1] - y * u[0] }; });
+    const xy = cs.map(f.to), side = i => { const [a, b] = [xy[i], xy[(i + 1) % n]]; return [b[0] - a[0], b[1] - a[1]]; };
+    let L = 0; for (let i = 1; i < n; i++) if (Math.hypot(...side(i)) > Math.hypot(...side(L)) + 0.01) L = i;
+    const along = mod(Math.atan2(...side(L)) * 180 / Math.PI), h = v.dir === 'own' ? mod(v.ref === 'M' ? v.hdg + mv : v.hdg) : mod(along + (v.dir === 'b' ? 180 : 0));
+    // a runs along the first track's heading and t to its right
+    const u = [Math.sin(rad(h)), Math.cos(rad(h))], q = xy.map(([x, y]) => { return { a: x * u[0] + y * u[1], t: x * u[1] - y * u[0] }; });
     const back = (a, t) => f.from(a * u[0] + t * u[1], a * u[1] - t * u[0]);
     for (let i = 0; i < n; i++) if (Math.hypot(q[i].a - q[(i + 1) % n].a, q[i].t - q[(i + 1) % n].t) < 0.01) return { error: `Corners ${i + 1} and ${(i + 1) % n + 1} are in the same place.` };
     const turn = (p, r, s) => Math.sign((r.a - p.a) * (s.t - p.t) - (r.t - p.t) * (s.a - p.a));
@@ -614,9 +637,10 @@ SEARCHES.polygon = {
       pts.push({ name: 'TPA' + j, desc: `Turn Point A${j}: turn ${way} to ${mag(cross)} for ${nm(gap)}`, ...back(a, s.t) }, { name: 'TPB' + j, desc: `Turn Point B${j}: turn ${way} to ${mag(on + 180)} for CSP${j + 1}`, ...back(a, x.t) });
     });
     const points = chain(pts), far = c => distance(c, points[1]), best = cs.reduce((m, c, i) => far(c) < far(cs[m]) - 0.01 ? i : m, k0);
-    return { points, variation: mv, outline: cs, handles: cs.map((c, i) => ({ pos: 'p' + i, label: `Corner ${i + 1}` })),
+    return { points, variation: mv, outline: cs, best, heading: h, handles: cs.map((c, i) => ({ pos: 'p' + i, label: `Corner ${i + 1}` })),
       summary: `${count} ${count === 1 ? 'track' : 'tracks'}, ${nm(gap)} apart${v.space - gap > 0.005 ? ` (closed up from ${nm(v.space)} so they fit the area evenly)` : ''}. ${total(points).toFixed(1)} NM in total including the IP.`,
-      warn: best !== k0 ? `On this heading the first track starts nearest Corner ${best + 1}, not Corner ${k0 + 1}. To start at Corner ${k0 + 1}, try a heading of ${String(Math.round(mod(v.hdg + 180)) || 360).padStart(3, '0')}.` : '' };
+      labels: { dir: Object.fromEntries([['a', L, (L + 1) % n, along], ['b', (L + 1) % n, L, along + 180]].map(([k, i, j, b]) => [k, `Longest side, Corner ${i + 1} to ${j + 1} (${mag(b)})`])) },
+      warn: best !== k0 && v.dir !== 'own' ? `The first track starts nearest Corner ${best + 1}. Neither direction along the longest side starts at Corner ${k0 + 1}.` : best !== k0 ? `On this heading the first track starts nearest Corner ${best + 1}, not Corner ${k0 + 1}. To start at Corner ${k0 + 1}, try a heading of ${String(Math.round(mod(v.hdg + 180)) || 360).padStart(3, '0')}.` : '' };
   }
 };
 
@@ -890,6 +914,8 @@ function countWaypoints(data) {
   return out;
 }
 const checked = (id, data) => id === 'route' && data && !data.n ? checked(id, countWaypoints(data)) : Object.fromEntries(SEARCHES[id].fields.filter(f => f.k).map(f => {
+  if (id === 'polygon' && f.k === 'start' && +data?.start > +(data.n || 4)) return ['start', f.def];
+  if (id === 'polygon' && f.k === 'dir' && data?.hdg && !data.dir && data.p0Lat) return ['dir', 'own'];                 // from before tracks followed the longest side
   if (id === 'photo' && f.k === 'range' && data?.dist && !data.range) return ['range', 'custom'];      // a link from before the distance list
   const x = data?.[f.k];
   return [f.k, typeof x === 'string' && x.length <= 200 && (f.type !== 'select' || Object.keys(f.options).includes(x)) ? x : f.def];
@@ -1163,6 +1189,12 @@ function readForm() {
   for (const f of SEARCHES[current].fields) {
     if (f.when) (f.k ? $('f-' + f.k).closest('label') : $(`f-${f.pos}-sub`)).hidden = !shown(f);
     if (!f.k || !shown(f)) continue;
+    if (f.upTo) {                                          // list only the choices that exist, such as the corners in use
+      const s = $('f-' + f.k), n = f.upTo(entries[current]);
+      while (s.options.length > n) s.remove(n);
+      while (s.options.length < n) { const o = s.options.length + 1; s.add(new Option(f.options[o], o)); }
+      s.value = entries[current][f.k];
+    }
     const raw = entries[current][f.k].trim(); let err = '';
     if (f.type === 'lat' || f.type === 'lon') {
       if (!raw) { v[f.k] = null; if (!f.optional) blank = true; }
@@ -1237,6 +1269,7 @@ function update({ fit = true, handles = true } = {}) {
     if (entries[current].mvMode === 'auto' && new Date().getUTCFullYear() > 2029) notes.push('The built-in magnetic model has expired. Enter the variation from a current chart.');
   }
   $('warn').textContent = notes.filter(Boolean).join(' ');
+  for (const f of SEARCHES[current].fields) if (f.k === 'dir' && f.type === 'select') for (const o of $('f-dir').options) o.textContent = next?.labels?.dir[o.value] || f.options[o.value];
   if (bad) { if (first) { clearPlan(); if (handles) drawHandles(); } return; }
   if (next.sync) {                                         // boxes that follow from the others, such as the start corner
     for (const [k, x] of Object.entries(next.sync)) { entries[current][k] = x; $('f-' + k).value = x; }
