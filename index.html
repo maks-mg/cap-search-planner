@@ -43,7 +43,6 @@
   #warn { color: var(--warn); }
   #summary { margin: 14px 0 0; }
   .exports { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; margin-top: 14px; }
-  #openFF { grid-column: 1 / -1; }
   .exports .main { background: #0f7fa8; border-color: #0f7fa8; font-weight: 600; }
   .exports .main:hover:enabled { background: #0c6d91; }
 
@@ -132,8 +131,7 @@
   <p class="hint" id="warn" role="status"></p>
   <p class="hint" id="chartMsg" hidden>FAA charts have a fixed level of detail. Zooming in close enlarges them without making them sharper. Where there is no terminal chart, the sectional shows instead.</p>
   <div class="exports">
-    <button id="openFF" class="main" hidden>Open in ForeFlight</button>
-    <button id="saveFpl">Export flight plan (.fpl)</button>
+    <button id="saveFpl" class="main">Export flight plan (.fpl)</button>
     <button id="saveCsv">Export waypoints (.csv)</button>
   </div>
   <p class="hint" id="fplMsg"></p>
@@ -150,10 +148,14 @@
 
   <details>
     <summary>Import to ForeFlight</summary>
-    <p><b>Open in ForeFlight</b> (iPad and iPhone) sends the route straight to ForeFlight's Maps page. If Safari asks, tap Open. Points show as coordinates, rounded to 0.01 minute, instead of names.</p>
     <p><b>Flight plan (.fpl)</b> holds the route in flying order. Names are shortened to 12 letters and numbers, so TALMAGE-P1-OUT becomes TALMAGEP1OUT.</p>
-    <p><b>Waypoints (.csv)</b> holds every point with its name, description and elevation. The file name must stay exactly user_waypoints.csv. ForeFlight does not accept a .csv by email or from the share menu.</p>
-    <p>To load either file with a cable:</p>
+    <p><b>Waypoints (.csv)</b> holds every point with its name, description and elevation. The file name must stay exactly user_waypoints.csv.</p>
+    <p>On the iPad:</p>
+    <ol>
+      <li>Tap an Export button. Safari saves the file, usually in Downloads in the Files app.</li>
+      <li>In Files, touch and hold the file, tap Share, then choose ForeFlight.</li>
+    </ol>
+    <p>If ForeFlight is not listed, load the file with a cable:</p>
     <ol>
       <li>Connect the iPad to the computer. Open Finder on a Mac, or iTunes on Windows, and select the iPad.</li>
       <li>Open Files (Finder) or File Sharing (iTunes) and drag the file onto ForeFlight.</li>
@@ -768,17 +770,6 @@ for (const [kind, make] of Object.entries(FORMATS)) {
   $('save' + kind).onclick = () => download(make());
 }
 
-/* ForeFlight's own link for opening a route on its Maps page: https://foreflight.com/support/app-urls/
-   Points are sent as DDMM.mm coordinates (4100.46N/07232.87W), because the names are not known to ForeFlight. */
-function foreflightUrl() {
-  const part = (v, wide, pos, neg) => {
-    const h = Math.round(Math.abs(v) * 6000);              // hundredths of a minute, so 59.999 carries over
-    return String(Math.floor(h / 6000)).padStart(wide, '0') + ((h % 6000) / 100).toFixed(2).padStart(5, '0') + (v < 0 ? neg : pos);
-  };
-  return 'foreflightmobile://maps/search?q=' + flownRoute().map(i => plan.points[i]).map(p => part(p.lat, 2, 'N', 'S') + '/' + part(p.lon, 3, 'E', 'W')).join('+');
-}
-$('openFF').hidden = !touch;                               // ForeFlight runs on iPad and iPhone only
-$('openFF').onclick = () => { const a = document.createElement('a'); a.href = foreflightUrl(); a.click(); };
 /* ================= Aviation keyboard (touch screens) =================
    A web page cannot open ForeFlight's own keyboard, so this is a copy of its layout. inputmode="none" keeps the iPad's keyboard away. */
 const kbAble = matchMedia('(pointer: coarse)').matches;
