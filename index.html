@@ -14,7 +14,7 @@
   * { box-sizing: border-box; }
   html, body { height: 100%; margin: 0; }
   body { display: flex; flex-direction: column; height: 100vh; height: 100dvh; background: var(--bg); color: var(--text); font: 15px/1.45 "Segoe UI", system-ui, sans-serif; }
-  aside { width: 480px; flex: none; overflow-y: auto; padding: 14px 16px 20px; color-scheme: dark; }
+  aside { width: 555px; flex: none; overflow-y: auto; padding: 14px 16px 20px; color-scheme: dark; }
   #map { flex: 1; min-width: 0; background: #22313f; }
   main { flex: 1; min-height: 0; display: flex; }
   /* Slim title bar across the top. The keyboard switch sits in its right end on touch screens. */
@@ -34,13 +34,15 @@
   button[hidden] { display: none; }
   button:disabled { opacity: .5; cursor: not-allowed; }
   :focus-visible { outline: 2px solid var(--route); outline-offset: 2px; }
-  #searchType { flex: 1 1 0; min-width: 0; height: 38px; padding: 0 2px 0 8px; font: inherit; font-size: 16px; text-overflow: ellipsis; color: var(--text); background: #22364a; border: 1px solid var(--route); border-radius: 5px; }
+  #searchType { flex: 0 0 206px; min-width: 0; height: 38px; padding: 0 2px 0 8px; font: inherit; font-size: 16px; text-overflow: ellipsis; color: var(--text); background: #22364a; border: 1px solid var(--route); border-radius: 5px; }
   .touch #searchType { height: 44px; }
 
   /* The search dropdown and its buttons share one line. On phones the dropdown takes a line of its own. */
-  .actions { display: flex; gap: 5px; }
-  .actions button { flex: none; padding: 0 8px; font-size: 14px; }
-  @media (max-width: 600px) { .actions { flex-wrap: wrap; } .actions #searchType { flex-basis: 100%; } .actions button { flex: 1; } }
+  .actions { display: flex; gap: 8px; }
+  .actions button { flex: 1 1 auto; padding: 0 6px; font-size: 14px; white-space: nowrap; }
+  .actions #saveAs { margin-left: auto; }
+  @media (max-width: 900px) { .actions #searchType { flex-basis: 220px; } .actions button { flex: none; padding: 0 18px; } }
+  @media (max-width: 600px) { .actions { flex-wrap: wrap; } .actions #searchType { flex-basis: 100%; } .actions button { flex: 1 1 auto; padding: 0 6px; } }
   #note { overflow-wrap: anywhere; }
   #note { margin-bottom: 14px; }
   #form { margin-top: 14px; }
@@ -58,7 +60,7 @@
     color: var(--text); background: var(--field); border: 1px solid var(--line); border-radius: 5px; }
   #form [aria-invalid="true"] { border-color: var(--bad); }
   #form .wide { grid-column: 1 / -1; }
-  #form .sub { grid-column: 1 / -1; display: flex; justify-content: space-between; align-items: center; margin-top: 4px; }
+  #form .sub { grid-column: 1 / -1; display: flex; gap: 12px; align-items: center; margin-top: 4px; }
   #form .sub b { font-weight: 600; }
   .pick { font-size: 13px; padding: 4px 9px; }
   .pick[aria-pressed="true"] { border-color: var(--active); box-shadow: inset 0 0 0 1px var(--active); }
@@ -152,19 +154,18 @@
 <body>
 <header>
   <h1>CAP Search Planner</h1>
-  <button id="savedBtn" type="button" aria-expanded="false" aria-controls="savedBox">Saved<span class="long"> searches</span><span id="savedCount"></span></button>
+  <button id="savedBtn" type="button" aria-expanded="false" aria-controls="savedBox">Saved<span class="long"> Search Plans</span><span id="savedCount"></span></button>
   <div id="savedBox" hidden>
     <form id="saveForm"><input id="saveName" aria-label="Name for this search" placeholder="Name for this search" maxlength="40" autocomplete="off"><button id="saveGo">Save</button></form>
     <p id="savedMsg" role="status"></p>
     <ul id="savedList"></ul>
-    <p>Saved in this browser on this device only. Clearing website data erases them, and Safari may do so if you do not open the planner for a week. To keep or share a search, tap Link to copy a link to it. Anyone with the link can see the search.</p>
   </div>
 </header>
 <main>
 <aside>
   <div class="actions">
     <select id="searchType" aria-label="Search type"></select>
-    <button id="saveAs">Save</button><button id="copyLink" aria-label="Link: copy a link to this search">Link</button><button id="example">Example</button><button id="clear">Clear</button>
+    <button id="saveAs">Save</button><button id="copyLink" aria-label="Share: copy a link to this search">Share</button><button id="example">Load Example</button><button id="clear">Clear</button>
   </div>
   <p class="hint" id="note" role="status"></p>
   <div id="form"></div>
@@ -215,7 +216,8 @@
       <li>In Files, touch and hold the zip, tap Share, then choose ForeFlight. A plain tap unzips it instead.</li>
       <li>Come back here and tap Open route in ForeFlight.</li>
     </ol>
-    <p>The short name goes in front of every point, so CSP1 becomes C1CSP1. Give each search you load its own short name. If you change a search you already loaded, use a new short name or delete the old pack in ForeFlight first.</p>
+    <p>The short name goes in front of every point, so with C1, CSP1 becomes C1CSP1. One is filled in for you, and you can change it. If you clear it, the points keep their plain names and the pack is named with the search type, date and time.</p>
+    <p>Two packs with the same point names can send the route to the wrong points. To load more than one search, give each its own short name. If you change a search you already loaded, use a new short name or delete the old pack in ForeFlight first.</p>
     <p>When you are finished, delete the pack in ForeFlight under More &gt; Custom Content.</p>
   </details>
 </aside>
@@ -336,7 +338,7 @@ const SEARCHES = {
   sector: {
     tab: 'Sector', title: 'Sector Search',
     fields: [
-      ...place('c', 'Center point', '40.987', '-72.519'),
+      ...place('c', 'Center Point', '40.987', '-72.519'),
       text('name', 'Center name', 'CENTER', { wide: true }),
       num('course', 'Entry course, degrees', 90, 0, 360), pick('ref', 'Course reference', 'T', { M: 'Magnetic', T: 'True' }),
       ...variation,
@@ -411,8 +413,8 @@ const SEARCHES = {
   creeping: {
     tab: 'Creeping Line', title: 'Creeping Line Search',
     fields: [
-      ...place('s', 'Start point', '40 55.78N', '72 47.93W'),
-      ...place('e', 'End point', '40 59.22N', '72 31.14W'),
+      ...place('s', 'Start Point', '40 55.78N', '72 47.93W'),
+      ...place('e', 'End Point', '40 59.22N', '72 31.14W'),
       num('space', 'Track spacing, NM', 1, 0.05, 50), num('leg', 'Leg length each side of course, NM', 2, 0.1, 100),
       pick('side', 'Begin search on', 'L', { L: 'Left side', R: 'Right side' }), num('turnOff', 'Turn point offset past track end, NM', 0.5, 0, 10),
       ...variation
@@ -450,7 +452,7 @@ const SEARCHES = {
     routeNote: 'The route flies IP1A to IP2A. WP99 is in the content pack but not in the route.',
     tab: 'Creeping Line Universal', title: 'Creeping Line Universal Search',
     fields: [
-      ...place('s', 'Start point', '40 55.78N', '72 47.93W'),
+      ...place('s', 'Start Point', '40 55.78N', '72 47.93W'),
       num('course', 'Magnetic course, degrees', 90, 0, 360), num('leg', 'Leg length each side of course, NM', 2, 0.1, 100),
       ...variation
     ],
@@ -472,7 +474,7 @@ const SEARCHES = {
   square: {
     tab: 'Expanding Square', title: 'Expanding Square Search',
     fields: [
-      ...place('s', 'Start point', '40.987', '-72.519'),
+      ...place('s', 'Start Point', '40.987', '-72.519'),
       text('name', 'Start point name', 'SP'), text('desc', 'Description', 'Datum / pattern start'),
       num('hdg', 'Entry heading, degrees', 360, 0, 360), pick('ref', 'Heading reference', 'M', { M: 'Magnetic', T: 'True' }),
       ...variation,
@@ -498,7 +500,7 @@ const SEARCHES = {
   photo: {
     routeNote: 'The route flies all four sides, ending back at AP1. The target (TA) is in the content pack but not in the route.',
     tab: 'Photo Recon', title: 'Photo Recon',
-    fields: [...place('t', 'Target center', '41 00.46N', '72 32.87W'), num('dist', 'Center to corner, NM', 0.465, 0.01, 50, { wide: true })],
+    fields: [...place('t', 'Target Center', '41 00.46N', '72 32.87W'), num('dist', 'Center to corner, NM', 0.465, 0.01, 50, { wide: true })],
     compute(v) {
       const ft = n => Math.round(n * FT_PER_NM).toLocaleString('en-US'), side = v.dist * Math.SQRT2;
       const corner = (name, desc, b, next) => ({ name, desc, next, lat: v.tLat + v.dist * Math.cos(rad(b)) / 60,
@@ -512,9 +514,9 @@ const SEARCHES = {
   }
 };
 
-/* Every search gets a short name, which goes in front of its point names so that searches do not clash in ForeFlight. */
+/* A short name goes in front of the point names, so that searches loaded together do not clash in ForeFlight. It may be left blank. */
 for (const [id, tag] of Object.entries({ sector: 'S1', route: 'R1', creeping: 'C1', universal: 'U1', square: 'E1', photo: 'P1' }))
-  SEARCHES[id].fields.push(text('tag', 'Short name for this search in ForeFlight', tag, { wide: true }));
+  SEARCHES[id].fields.push(text('tag', 'Short name for this search in ForeFlight (optional)', tag, { wide: true }));
 
 const touch = matchMedia('(any-pointer: coarse)').matches;
 document.documentElement.classList.toggle('touch', touch);
@@ -538,7 +540,7 @@ const checked = (id, data) => Object.fromEntries(SEARCHES[id].fields.filter(f =>
   return [f.k, typeof x === 'string' && x.length <= 200 && (f.type !== 'select' || Object.keys(f.options).includes(x)) ? x : f.def];
 }));
 const savedSearches = () => { const a = store.get('saved'); return Array.isArray(a) ? a.filter(s => s && isSearch(s.id) && typeof s.name === 'string') : []; };
-const NO_STORE = 'This browser is not letting the planner save. Tap Link to copy a link that keeps this search.';
+const NO_STORE = 'This browser is not letting the planner save. Tap Share to copy a link that keeps this search.';
 let storeFailed = false;
 function autosave() {
   const ok = store.set('entries', { current, entries });
@@ -950,8 +952,13 @@ for (const [kind, make] of Object.entries(FORMATS)) {
    A zip holding one folder: manifest.json and navdata/user_waypoints.csv, as described at https://foreflight.com/support/content-packs/
    The route then names those points with CONTPACK@, as described at https://foreflight.com/support/app-urls/ */
 const packTag = () => (entries[current].tag || '').toUpperCase().replace(/[^A-Z0-9]/g, '').slice(0, 8);
-const packNames = () => fplIds(plan.points, 24, packTag());
-const packFolder = () => 'CAP_' + packTag() + '_' + SEARCHES[current].tab.replace(/ /g, '_');
+/* A point the user named with digits only gets WP in front, so that ForeFlight cannot take it for something else. */
+const packNames = () => fplIds(packTag() ? plan.points : plan.points.map(p => /[A-Z]/i.test(p.name) ? p : { name: 'WP' + p.name }), 24, packTag());
+function packTitle() {
+  if (packTag()) return `CAP ${packTag()} ${SEARCHES[current].tab}`;
+  const d = new Date(), two = n => String(n).padStart(2, '0'), month = 'Jan Feb Mar Apr May Jun Jul Aug Sep Oct Nov Dec'.split(' ')[d.getMonth()];
+  return `${SEARCHES[current].tab} ${two(d.getDate())} ${month} ${d.getFullYear()} ${two(d.getHours())}${two(d.getMinutes())}`;
+}
 const packRoute = () => { const names = packNames(); return flownRoute().map(i => 'CONTPACK@' + names[i]).join(' '); };
 const ffCoord = (v, deg, pos, neg) => { const m = Math.round(Math.abs(v) * 6000); return String(Math.floor(m / 6000)).padStart(deg, '0') + (m % 6000 / 100).toFixed(2).padStart(5, '0') + (v < 0 ? neg : pos); };
 const coordRoute = () => flownRoute().map(i => plan.points[i]).map(p => ffCoord(p.lat, 2, 'N', 'S') + '/' + ffCoord(p.lon, 3, 'E', 'W')).join(' ');
@@ -962,9 +969,9 @@ function packCsv() {
   return 'WAYPOINT_NAME,Waypoint description,Lat,Lon\n' + plan.points.map((p, i) => [names[i], quote(p.desc), p.lat.toFixed(6), p.lon.toFixed(6)].join(',')).join('\n') + '\n';
 }
 function drawPack() {
-  const ok = /[A-Z]/.test(packTag());
+  const ok = !entries[current].tag.trim() || /[A-Z]/.test(packTag());
   $('savePack').disabled = $('openRoute').disabled = $('copyRoute').disabled = !ok;
-  $('packMsg').textContent = ok ? '' : 'Enter a short name with at least one letter, such as A1.';
+  $('packMsg').textContent = ok ? '' : 'Use at least one letter in the short name, such as A1, or leave it blank.';
   $('routeText').textContent = ok ? packRoute() : '';
   $('coordText').textContent = coordRoute();
 }
@@ -986,8 +993,9 @@ function zip(files) {
   return [...out, ...central, new Uint8Array(bytes([[0x06054B50, 4], [0, 2], [0, 2], [files.length, 2], [files.length, 2], [size, 4], [at, 4], [0, 2]]))];
 }
 function packFile() {
-  const dir = packFolder() + '/', manifest = { name: `CAP ${packTag()} ${SEARCHES[current].tab}`, abbreviation: packTag(), version: 1.0 };
-  return new File(zip([[dir, ''], [dir + 'manifest.json', JSON.stringify(manifest, null, 2)], [dir + 'navdata/', ''], [dir + 'navdata/user_waypoints.csv', packCsv()]]), packFolder() + '.zip', { type: 'application/zip' });
+  const title = packTitle(), folder = title.replace(/ /g, '_'), dir = folder + '/';
+  const manifest = { name: title, abbreviation: packTag() || SEARCHES[current].tab.replace(/[^A-Z]/g, ''), version: 1.0 };
+  return new File(zip([[dir, ''], [dir + 'manifest.json', JSON.stringify(manifest, null, 2)], [dir + 'navdata/', ''], [dir + 'navdata/user_waypoints.csv', packCsv()]]), folder + '.zip', { type: 'application/zip' });
 }
 /* Copies during the tap itself, which Safari requires, then also uses the newer method where it is allowed. */
 async function copyText(s) {
@@ -1008,7 +1016,8 @@ function copyButton(id, route) {
   };
 }
 copyButton('copyRoute', packRoute); copyButton('copyCoords', coordRoute);
-$('savePack').onclick = () => { download(packFile()); $('packMsg').textContent = `Exported ${packFolder()}.zip.`; };
+$('savePack').onclick = () => { const file = packFile(); download(file);
+  $('packMsg').textContent = `Exported ${file.name}.` + (packTag() ? '' : ` Its points have plain names such as ${packNames()[0]}. If a pack already in ForeFlight uses the same names, delete it first.`); };
 const routeUrl = () => 'foreflightmobile://maps/search?q=' + packRoute().replace(/ /g, '+');
 $('openRoute').onclick = () => { location.href = routeUrl(); };
 
