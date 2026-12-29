@@ -43,6 +43,8 @@
   #warn { color: var(--warn); }
   #summary { margin: 14px 0 0; }
   .exports { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; margin-top: 14px; }
+  .route-text { max-height: 130px; overflow-y: auto; margin: 4px 0 10px; padding: 8px 10px; color: var(--text); background: var(--field); border: 1px solid var(--line); border-radius: 5px; font: 13px/1.5 Consolas, ui-monospace, monospace; overflow-wrap: anywhere; -webkit-user-select: text; user-select: text; }
+  #more { margin-top: 12px; }
   .exports .main { background: #0f7fa8; border-color: #0f7fa8; font-weight: 600; }
   .exports .main:hover:enabled { background: #0c6d91; }
 
@@ -131,10 +133,29 @@
   <p class="hint" id="warn" role="status"></p>
   <p class="hint" id="chartMsg" hidden>FAA charts have a fixed level of detail. Zooming in close enlarges them without making them sharper. Where there is no terminal chart, the sectional shows instead.</p>
   <div class="exports">
-    <button id="saveFpl" class="main">Export flight plan (.fpl)</button>
-    <button id="saveCsv">Export waypoints (.csv)</button>
+    <button id="savePack" class="main">1. Export content pack (.zip)</button>
+    <button id="openRoute" class="main">2. Open route in ForeFlight</button>
   </div>
-  <p class="hint" id="fplMsg"></p>
+  <p class="hint" id="packMsg" role="status"></p>
+  <p class="hint" id="routeNote"></p>
+  <details id="more">
+    <summary>More export options</summary>
+    <div class="exports">
+      <button id="saveFpl">Export flight plan (.fpl)</button>
+      <button id="saveCsv">Export waypoints (.csv)</button>
+    </div>
+    <p class="hint" id="fplMsg"></p>
+    <p>The .fpl holds the route in flying order, with names shortened to 12 letters and numbers. The .csv holds every point with its description and elevation, and its file name must stay exactly user_waypoints.csv. Importing a waypoint from it replaces any saved ForeFlight waypoint that has the same name.</p>
+    <p>Route by name (needs the content pack):</p>
+    <p id="routeText" class="route-text"></p>
+    <p>Route by coordinates (works without the pack):</p>
+    <p id="coordText" class="route-text"></p>
+    <div class="exports">
+      <button id="copyRoute">Copy route by name</button>
+      <button id="copyCoords">Copy route by coordinates</button>
+    </div>
+    <p>To use a copied route, open FPL on ForeFlight's Maps page, tap Edit and paste.</p>
+  </details>
 
   <h2>Waypoints and path</h2>
   <div id="elevKey" hidden><div class="bar"></div><div class="ends"><span id="elevLow"></span><span id="elevHigh"></span></div></div>
@@ -148,20 +169,13 @@
 
   <details>
     <summary>Import to ForeFlight</summary>
-    <p><b>Flight plan (.fpl)</b> holds the route in flying order. Names are shortened to 12 letters and numbers, so TALMAGE-P1-OUT becomes TALMAGEP1OUT.</p>
-    <p><b>Waypoints (.csv)</b> holds every point with its name, description and elevation. The file name must stay exactly user_waypoints.csv.</p>
-    <p>On the iPad:</p>
     <ol>
-      <li>Tap an Export button. Safari saves the file, usually in Downloads in the Files app.</li>
-      <li>In Files, touch and hold the file, tap Share, then choose ForeFlight.</li>
+      <li>Tap Export content pack. Safari saves the file, usually in Downloads in the Files app.</li>
+      <li>In Files, touch and hold the zip, tap Share, then choose ForeFlight. A plain tap unzips it instead.</li>
+      <li>Come back here and tap Open route in ForeFlight.</li>
     </ol>
-    <p>If ForeFlight is not listed, load the file with a cable:</p>
-    <ol>
-      <li>Connect the iPad to the computer. Open Finder on a Mac, or iTunes on Windows, and select the iPad.</li>
-      <li>Open Files (Finder) or File Sharing (iTunes) and drag the file onto ForeFlight.</li>
-      <li>Open ForeFlight. A flight plan opens as the route. For waypoints, go to More &gt; Custom Content &gt; User Waypoints and choose User Waypoints when asked.</li>
-    </ol>
-    <p>Importing a waypoint replaces any saved ForeFlight waypoint that has the same name.</p>
+    <p>The short name goes in front of every point, so CSP1 becomes C1CSP1. Give each search you load its own short name. If you change a search you already loaded, use a new short name or delete the old pack in ForeFlight first.</p>
+    <p>When you are finished, delete the pack in ForeFlight under More &gt; Custom Content.</p>
   </details>
 </aside>
 <div id="map" role="region" aria-label="Map of search waypoints and path"></div>
@@ -356,7 +370,7 @@ const SEARCHES = {
   },
 
   universal: {
-    fplNote: 'The .fpl flies IP1A to IP2A. WP99 is only in the CSV, because it is not flown to from IP2A.',
+    routeNote: 'The route flies IP1A to IP2A. WP99 is in the content pack but not in the route.',
     tab: 'Creeping Line Universal', title: 'Creeping Line Universal Search',
     fields: [
       ...place('s', 'Start point', '40 55.78N', '72 47.93W'),
@@ -405,7 +419,7 @@ const SEARCHES = {
   },
 
   photo: {
-    fplNote: 'The .fpl flies all four sides, ending back at AP1. The target (TA) is only in the CSV.',
+    routeNote: 'The route flies all four sides, ending back at AP1. The target (TA) is in the content pack but not in the route.',
     tab: 'Photo Recon', title: 'Photo Recon',
     fields: [...place('t', 'Target center', '41 00.46N', '72 32.87W'), num('dist', 'Center to corner, NM', 0.465, 0.01, 50, { wide: true })],
     compute(v) {
@@ -420,6 +434,10 @@ const SEARCHES = {
     }
   }
 };
+
+/* Every search gets a short name, which goes in front of its point names so that searches do not clash in ForeFlight. */
+for (const [id, tag] of Object.entries({ sector: 'S1', route: 'R1', creeping: 'C1', universal: 'U1', square: 'E1', photo: 'P1' }))
+  SEARCHES[id].fields.push(text('tag', 'Short name for this search in ForeFlight', tag, { wide: true }));
 
 const touch = matchMedia('(any-pointer: coarse)').matches;
 document.documentElement.classList.toggle('touch', touch);
@@ -616,7 +634,9 @@ function update({ fit = true, handles = true } = {}) {
   $('summary').textContent = plan.summary;
   const tooLong = flownRoute().length > 300;
   if (tooLong) $('saveFpl').disabled = true;
-  $('fplMsg').textContent = tooLong ? `The .fpl format allows 300 route points and this search has ${flownRoute().length}. Use wider spacing, or export the CSV.` : SEARCHES[current].fplNote || '';
+  $('fplMsg').textContent = tooLong ? `The .fpl format allows 300 route points and this search has ${flownRoute().length}. Use wider spacing, or export the CSV.` : '';
+  $('routeNote').textContent = SEARCHES[current].routeNote || '';
+  drawPack();
   drawTable();
   if (handles) drawHandles();
   if (fit) fitMap();
@@ -717,13 +737,13 @@ function flownRoute() {
   for (let i = pts[0].next; i != null; i = pts[i].next) { r.push(i); if (i === 0) break; }   // a closed pattern ends back at its first point
   return r;
 }
-function fplIds(points) {
+function fplIds(points, max = 12, prefix = '') {
   const used = new Set(), clean = s => s.toUpperCase().replace(/[^A-Z0-9]/g, '');
   return points.map((p, i) => {
     const m = p.name.match(/^(.*)-(P\d+-(?:OUT|RTN))$/), tail = m ? clean(m[2]) : '';        // keep the pass and direction when shortening
-    const base = clean(m ? m[1] : p.name) || 'WP' + (i + 1);
-    let id = base.slice(0, 12 - tail.length) + tail;
-    for (let n = 2; used.has(id); n++) id = base.slice(0, 12 - tail.length - String(n).length) + n + tail;
+    const base = prefix + (clean(m ? m[1] : p.name) || 'WP' + (i + 1));
+    let id = base.slice(0, max - tail.length) + tail;
+    for (let n = 2; used.has(id); n++) id = base.slice(0, max - tail.length - String(n).length) + n + tail;
     used.add(id); return id;
   });
 }
@@ -769,6 +789,72 @@ function download(file) {
 for (const [kind, make] of Object.entries(FORMATS)) {
   $('save' + kind).onclick = () => download(make());
 }
+
+/* ================= ForeFlight content pack =================
+   A zip holding one folder: manifest.json and navdata/user_waypoints.csv, as described at https://foreflight.com/support/content-packs/
+   The route then names those points with CONTPACK@, as described at https://foreflight.com/support/app-urls/ */
+const packTag = () => (entries[current].tag || '').toUpperCase().replace(/[^A-Z0-9]/g, '').slice(0, 8);
+const packNames = () => fplIds(plan.points, 24, packTag());
+const packFolder = () => 'CAP_' + packTag() + '_' + SEARCHES[current].tab.replace(/ /g, '_');
+const packRoute = () => { const names = packNames(); return flownRoute().map(i => 'CONTPACK@' + names[i]).join(' '); };
+const ffCoord = (v, deg, pos, neg) => { const m = Math.round(Math.abs(v) * 6000); return String(Math.floor(m / 6000)).padStart(deg, '0') + (m % 6000 / 100).toFixed(2).padStart(5, '0') + (v < 0 ? neg : pos); };
+const coordRoute = () => flownRoute().map(i => plan.points[i]).map(p => ffCoord(p.lat, 2, 'N', 'S') + '/' + ffCoord(p.lon, 3, 'E', 'W')).join(' ');
+/* The first line is a header, as in the regular CSV: without one, ForeFlight appears to drop the first waypoint. */
+function packCsv() {
+  const names = packNames();
+  const quote = s => { s = s.replace(/°/g, ' deg').replace(/_/g, ' '); return !s || /[",\r\n]/.test(s) ? `"${s.replace(/"/g, '""')}"` : s; };
+  return 'WAYPOINT_NAME,Waypoint description,Lat,Lon\n' + plan.points.map((p, i) => [names[i], quote(p.desc), p.lat.toFixed(6), p.lon.toFixed(6)].join(',')).join('\n') + '\n';
+}
+function drawPack() {
+  const ok = /[A-Z]/.test(packTag());
+  $('savePack').disabled = $('openRoute').disabled = $('copyRoute').disabled = !ok;
+  $('packMsg').textContent = ok ? '' : 'Enter a short name with at least one letter, such as A1.';
+  $('routeText').textContent = ok ? packRoute() : '';
+  $('coordText').textContent = coordRoute();
+}
+/* A plain zip writer: files are stored without compression, which every unzip tool reads. */
+function zip(files) {
+  const table = Array.from({ length: 256 }, (_, n) => { for (let k = 0; k < 8; k++) n = n & 1 ? 0xEDB88320 ^ (n >>> 1) : n >>> 1; return n >>> 0; });
+  const crc = b => { let c = ~0; for (const x of b) c = table[(c ^ x) & 255] ^ (c >>> 8); return ~c >>> 0; };
+  const bytes = a => a.flatMap(([v, n]) => Array.from({ length: n }, (_, i) => Math.floor(v / 256 ** i) % 256));
+  const d = new Date(), time = d.getHours() << 11 | d.getMinutes() << 5 | d.getSeconds() >> 1, date = d.getFullYear() - 1980 << 9 | d.getMonth() + 1 << 5 | d.getDate();
+  const out = [], central = []; let at = 0, size = 0;
+  for (const [path, text] of files) {
+    const name = new TextEncoder().encode(path), data = new TextEncoder().encode(text);
+    const common = [[20, 2], [0x800, 2], [0, 2], [time, 2], [date, 2], [crc(data), 4], [data.length, 4], [data.length, 4], [name.length, 2], [0, 2]];
+    const head = new Uint8Array(bytes([[0x04034B50, 4], ...common]));
+    const entry = new Uint8Array(bytes([[0x02014B50, 4], [20, 2], ...common, [0, 2], [0, 2], [0, 2], [path.endsWith('/') ? 16 : 0, 4], [at, 4]]));
+    out.push(head, name, data); central.push(entry, name);
+    at += head.length + name.length + data.length; size += entry.length + name.length;
+  }
+  return [...out, ...central, new Uint8Array(bytes([[0x06054B50, 4], [0, 2], [0, 2], [files.length, 2], [files.length, 2], [size, 4], [at, 4], [0, 2]]))];
+}
+function packFile() {
+  const dir = packFolder() + '/', manifest = { name: `CAP ${packTag()} ${SEARCHES[current].tab}`, abbreviation: packTag(), version: 1.0 };
+  return new File(zip([[dir, ''], [dir + 'manifest.json', JSON.stringify(manifest, null, 2)], [dir + 'navdata/', ''], [dir + 'navdata/user_waypoints.csv', packCsv()]]), packFolder() + '.zip', { type: 'application/zip' });
+}
+/* Copies during the tap itself, which Safari requires, then also uses the newer method where it is allowed. */
+async function copyText(s) {
+  const a = document.createElement('textarea'); a.value = s; a.readOnly = true; a.style.cssText = 'position:fixed;top:0;opacity:0;font-size:16px;-webkit-user-select:text;user-select:text';
+  document.body.append(a); a.focus({ preventScroll: true }); a.select(); a.setSelectionRange(0, s.length);
+  let ok = false; try { ok = document.execCommand('copy'); } catch (e) { /* the newer way may still work */ }
+  a.remove();
+  try { await navigator.clipboard.writeText(s); ok = true; } catch (e) { /* keep the first result */ }
+  return ok;
+}
+function copyButton(id, route) {
+  const b = $(id), label = b.textContent; let timer;
+  b.onclick = async () => {
+    const ok = await copyText(route());
+    b.textContent = ok ? 'Copied' : 'Copy blocked';
+    $('packMsg').textContent = ok ? '' : 'Copying was blocked. Touch and hold the route text to select and copy it.';
+    clearTimeout(timer); timer = setTimeout(() => { b.textContent = label; }, 2500);
+  };
+}
+copyButton('copyRoute', packRoute); copyButton('copyCoords', coordRoute);
+$('savePack').onclick = () => { download(packFile()); $('packMsg').textContent = `Exported ${packFolder()}.zip.`; };
+const routeUrl = () => 'foreflightmobile://maps/search?q=' + packRoute().replace(/ /g, '+');
+$('openRoute').onclick = () => { location.href = routeUrl(); };
 
 /* ================= Aviation keyboard (touch screens) =================
    A web page cannot open ForeFlight's own keyboard, so this is a copy of its layout. inputmode="none" keeps the iPad's keyboard away. */
