@@ -1,0 +1,949 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>CAP Search Planner TEST</title>
+<link rel="stylesheet" href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css"
+  integrity="sha256-p4NxAoJBhIIN+hmNHrzRCf9tD/miZyoHS5obTRR9BMY=" crossorigin="">
+<style>
+  :root {
+    --bg: #14212f; --field: #0c1620; --line: #30445a; --text: #edf3f8; --muted: #a3b5c6;
+    --route: #29b6e8; --active: #e619d2; --bad: #ff9a8f; --warn: #ffd166;
+  }
+  * { box-sizing: border-box; }
+  html, body { height: 100%; margin: 0; }
+  body { display: flex; background: var(--bg); color: var(--text); font: 15px/1.45 "Segoe UI", system-ui, sans-serif; }
+  aside { width: 440px; flex: none; overflow-y: auto; padding: 20px; color-scheme: dark; }
+  #map { flex: 1; min-width: 0; background: #22313f; }
+  h1 { font-size: 20px; line-height: 1.25; margin: 0 0 12px; }
+  h2 { font-size: 16px; margin: 24px 0 8px; }
+  button { font: inherit; color: var(--text); background: #22364a; border: 1px solid var(--line); border-radius: 5px;
+    padding: 7px 11px; cursor: pointer; }
+  button:hover { background: #2c445c; }
+  button[hidden] { display: none; }
+  button:disabled { opacity: .5; cursor: not-allowed; }
+  :focus-visible { outline: 2px solid var(--route); outline-offset: 2px; }
+  #tabs { display: flex; flex-wrap: wrap; gap: 6px; }
+  #tabs button[aria-pressed="true"] { background: var(--route); border-color: var(--route); color: #06202b; font-weight: 600; }
+
+  #form { display: grid; grid-template-columns: 1fr 1fr; gap: 12px; }
+  #form label { color: var(--muted); font-size: 13px; align-self: end; }
+  #form input, #form select { display: block; width: 100%; height: 38px; margin-top: 3px; padding: 0 9px; font: 16px Consolas, ui-monospace, monospace;
+    color: var(--text); background: var(--field); border: 1px solid var(--line); border-radius: 5px; }
+  #form [aria-invalid="true"] { border-color: var(--bad); }
+  #form .wide { grid-column: 1 / -1; }
+  #form .sub { grid-column: 1 / -1; display: flex; justify-content: space-between; align-items: center; margin-top: 4px; }
+  #form .sub b { font-weight: 600; }
+  .pick { font-size: 13px; padding: 4px 9px; }
+  .pick[aria-pressed="true"] { border-color: var(--active); box-shadow: inset 0 0 0 1px var(--active); }
+  .err { color: var(--bad); display: block; margin-top: 3px; }
+  .err:empty, .hint:empty { display: none; }
+  .hint { color: var(--muted); font-size: 13px; margin: 8px 0 0; }
+  #warn { color: var(--warn); }
+  #summary { margin: 14px 0 0; }
+  .exports { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; margin-top: 14px; }
+  #routeText { margin: 10px 0 0; padding: 8px 10px; background: var(--field); border: 1px solid var(--line); border-radius: 5px; font: 13px/1.5 Consolas, ui-monospace, monospace; overflow-wrap: anywhere; -webkit-user-select: text; user-select: text; }
+  #pack ol { padding-left: 20px; }
+  .exports .main { background: #0f7fa8; border-color: #0f7fa8; font-weight: 600; }
+  .exports .main:hover:enabled { background: #0c6d91; }
+
+  table { width: 100%; border-collapse: collapse; font-size: 13px; font-variant-numeric: tabular-nums; }
+  th { text-align: right; font-weight: 500; color: var(--muted); }
+  th, td { padding: 6px 4px; vertical-align: top; }
+  td { text-align: right; white-space: nowrap; }
+  th:first-child, td:first-child { text-align: left; white-space: normal; }
+  tbody tr { border-top: 1px solid var(--line); cursor: pointer; }
+  tbody tr:hover { background: #1b2c3d; }
+  tbody tr.on { background: #3b1b45; }
+  td button { background: none; border: 0; padding: 0; font-weight: 700; text-align: left; }
+  td button:hover { background: none; text-decoration: underline; }
+  td small { display: block; font-size: 12px; line-height: 1.35; color: var(--muted); }
+  .elev { display: inline-block; min-width: 38px; padding: 0 6px; border-radius: 3px; color: #14212f; font-weight: 700; }
+  #elevKey { margin-bottom: 10px; font-size: 13px; }
+  #elevKey .bar { height: 8px; border-radius: 3px; background: linear-gradient(90deg, #63be7b, #ffeb84, #f8696b); }
+  #elevKey .ends { display: flex; justify-content: space-between; gap: 12px; margin-top: 4px; }
+  #elevHigh { text-align: right; }
+  details { margin-top: 24px; font-size: 13px; color: var(--muted); }
+  summary { cursor: pointer; color: var(--text); }
+  details ol { padding-left: 20px; }
+
+  .leaflet-container { font: 12px "Segoe UI", system-ui, sans-serif; }
+  .leaflet-control-layers label { font-size: 13px; line-height: 1.7; color: #1c2730; }
+  .picking, .picking .leaflet-interactive { cursor: crosshair !important; }
+  .dia { width: 14px; height: 14px; transform: rotate(45deg); background: var(--route); border: 2px solid #0a0f14; }
+  .dia.on { background: var(--active); }
+  .leaflet-tooltip.tag { background: rgba(15,18,20,.88); color: #fff; border: 1px solid #000; border-radius: 4px;
+    padding: 1px 7px; font-weight: 700; box-shadow: none; }
+  .leaflet-tooltip.tag::before { display: none; }
+  .handle { position: absolute; transform: translateX(-50%); padding-top: 10px; cursor: grab; }
+  .handle::before { content: ""; position: absolute; left: calc(50% - 9px); top: 0; border: 9px solid transparent; border-top: 0; border-bottom: 11px solid #fff; }
+  .handle b { position: relative; display: block; white-space: nowrap; padding: 2px 10px; color: #fff; background: #2b211a; border: 1px solid #fff; border-radius: 5px; }
+  .arrow svg { display: block; }
+  .hit { display: grid; place-items: center; width: 100%; height: 100%; }
+
+  /* Touch screens: controls of at least 44px */
+  .touch button, .touch summary { min-height: 44px; }
+  .touch summary { display: list-item; line-height: 44px; }
+  .touch #form input, .touch #form select { height: 44px; }
+  .touch .pick { font-size: 14px; padding: 4px 14px; }
+  .touch td button { min-height: 0; }
+  .touch th, .touch td { padding-top: 10px; padding-bottom: 10px; }
+  .touch .handle b { padding: 9px 16px; font-size: 14px; }
+  .touch .leaflet-bar a { width: 44px; height: 44px; line-height: 44px; }
+  .touch .leaflet-control-layers-expanded label { font-size: 15px; line-height: 36px; }
+  .touch #map { -webkit-user-select: none; user-select: none; -webkit-touch-callout: none; }
+
+  /* Portrait tablets and phones: map stays in view on top, inputs scroll below it */
+  @media (max-width: 900px) {
+    body { flex-direction: column; height: 100vh; height: 100dvh; }
+    #map { order: -1; flex: 0 0 50%; width: 100%; }
+    aside { width: 100%; flex: 1; min-height: 0; }
+  }
+
+  /* Aviation keyboard, laid out like ForeFlight's. The page shrinks to stay above it. */
+  .kb-open body { height: calc(100vh - var(--kb)); height: calc(100dvh - var(--kb)); }
+  #kb { position: fixed; left: 0; right: 0; bottom: 0; z-index: 2000; height: calc(5 * clamp(44px, 8vh, 68px)); display: flex; flex-direction: column; gap: 8px;
+    padding: 8px 6px calc(8px + env(safe-area-inset-bottom)); background: #1a232d; border-top: 1px solid #000;
+    touch-action: none; -webkit-user-select: none; user-select: none; -webkit-touch-callout: none; }
+  #kb[hidden], #kbMode[hidden] { display: none; }
+  /* One keyboard switch, always in the top right corner. The map's layer menu sits below it. */
+  #kbMode { position: fixed; right: 12px; top: 12px; z-index: 2000; width: 176px; height: 44px; border-radius: 22px; padding: 0; background: #3b444d; border-color: #dfe5ea; }
+  .kb-able .leaflet-top.leaflet-right { top: 56px; }
+  #kb .keys { flex: 1; display: flex; gap: 8px; min-height: 0; }
+  #kb .keys.in { padding-left: 3%; }
+  .touch #kb .keys button { flex: 1 1 0; min-width: 0; min-height: 0; padding: 0; display: grid; place-items: center; font-size: 21px; color: #fff;
+    background: #595d62; border: 0; border-radius: 6px; box-shadow: 0 1px 0 #0a0e12; touch-action: none; }
+  .touch #kb .keys button.dark { background: #353d46; }
+  .touch #kb .keys button.down { background: #8b9198; }
+  .touch #kb .keys button.lit { background: #d3d5d8; color: #000; }
+  .touch #kb .keys button.word { font-size: 17px; }
+  #kb .nav { text-decoration: underline; text-decoration-thickness: 2px; text-underline-offset: 6px; }
+  #kb svg { display: block; width: 28px; height: 28px; fill: none; stroke: currentColor; stroke-width: 1.7; stroke-linejoin: round; stroke-linecap: round; }
+  @media (max-width: 600px) { #kb, #kb .keys { gap: 5px; } .touch #kb .keys button { font-size: 18px; } .touch #kb .keys button.word { font-size: 14px; } }
+</style>
+</head>
+<body>
+<aside>
+  <h1>CAP Search Planner: Content Pack Test</h1>
+  <div id="tabs" role="group" aria-label="Search type"></div>
+  <h2 id="title"></h2>
+  <div id="form"></div>
+  <p id="summary"></p>
+  <p class="hint" id="warn" role="status"></p>
+  <p class="hint" id="chartMsg" hidden>FAA charts have a fixed level of detail. Zooming in close enlarges them without making them sharper. Where there is no terminal chart, the sectional shows instead.</p>
+  <div class="exports">
+    <button id="saveFpl" class="main">Export flight plan (.fpl)</button>
+    <button id="saveCsv">Export waypoints (.csv)</button>
+  </div>
+  <p class="hint" id="fplMsg"></p>
+  <section id="pack" hidden>
+    <h2>ForeFlight content pack (test)</h2>
+    <div class="exports">
+      <button id="savePack" class="main">1. Export content pack (.zip)</button>
+      <button id="copyRoute" class="main">2. Copy route</button>
+    </div>
+    <p class="hint" id="packMsg" role="status"></p>
+    <p id="routeText"></p>
+    <ol class="hint">
+      <li>Tap Export content pack. In the Files app, touch and hold the zip, tap Share, then ForeFlight. A plain tap unzips it instead.</li>
+      <li>Come back here and tap Copy route. In ForeFlight, open FPL on the Maps page, tap Edit and paste.</li>
+    </ol>
+  </section>
+
+  <h2>Waypoints and path</h2>
+  <div id="elevKey" hidden><div class="bar"></div><div class="ends"><span id="elevLow"></span><span id="elevHigh"></span></div></div>
+  <table>
+    <thead><tr><th>Waypoint</th><th>Lat / Long</th><th>Elev ft</th><th>Next leg</th></tr></thead>
+    <tbody id="wps"></tbody>
+  </table>
+  <p class="hint" id="elevMsg" role="status"></p>
+  <button id="elevRetry" hidden style="margin-top:8px">Retry elevations</button>
+  <p class="hint">The export lists waypoints in this order. Select a waypoint to highlight the leg that leaves it. Labels that would overlap are hidden until you zoom in.</p>
+
+  <details>
+    <summary>Import to ForeFlight</summary>
+    <p><b>Flight plan (.fpl)</b> holds the route in flying order. Names are shortened to 12 letters and numbers, so TALMAGE-P1-OUT becomes TALMAGEP1OUT.</p>
+    <p><b>Waypoints (.csv)</b> holds every point with its name, description and elevation. The file name must stay exactly user_waypoints.csv.</p>
+    <p>On the iPad:</p>
+    <ol>
+      <li>Tap an Export button. Safari saves the file, usually in Downloads in the Files app.</li>
+      <li>In Files, touch and hold the file, tap Share, then choose ForeFlight.</li>
+    </ol>
+    <p>If ForeFlight is not listed, load the file with a cable:</p>
+    <ol>
+      <li>Connect the iPad to the computer. Open Finder on a Mac, or iTunes on Windows, and select the iPad.</li>
+      <li>Open Files (Finder) or File Sharing (iTunes) and drag the file onto ForeFlight.</li>
+      <li>Open ForeFlight. A flight plan opens as the route. For waypoints, go to More &gt; Custom Content &gt; User Waypoints and choose User Waypoints when asked.</li>
+    </ol>
+    <p>Importing a waypoint replaces any saved ForeFlight waypoint that has the same name.</p>
+  </details>
+</aside>
+<div id="map" role="region" aria-label="Map of search waypoints and path"></div>
+<button id="kbMode" type="button" hidden></button>
+<div id="kb" role="group" aria-label="Aviation keyboard" hidden></div>
+
+<script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js"
+  integrity="sha256-20nQCchB9co0qIjJZRGuk2/Z9VM+kNiyxNV1lvTlZBo=" crossorigin=""></script>
+<script>
+const $ = id => document.getElementById(id);
+const esc = s => String(s).replace(/[&<>"']/g, c => `&#${c.charCodeAt(0)};`);
+
+/* ================= Navigation math (same formulas as the workbook) ================= */
+const R = 3440.065, FT_PER_NM = 6076.115;
+const rad = d => d * Math.PI / 180, deg = r => r * 180 / Math.PI, mod = (a, n = 360) => ((a % n) + n) % n;
+function project(lat, lon, brg, nm) {
+  const d = nm / R, p = rad(lat), t = rad(brg);
+  const lat2 = Math.asin(Math.sin(p) * Math.cos(d) + Math.cos(p) * Math.sin(d) * Math.cos(t));
+  const dl = Math.atan2(Math.sin(t) * Math.sin(d) * Math.cos(p), Math.cos(d) - Math.sin(p) * Math.sin(lat2));
+  return { lat: deg(lat2), lon: mod(lon + deg(dl) + 540) - 180 };
+}
+function bearing(a, b) {
+  const p = rad(a.lat), q = rad(b.lat), l = rad(b.lon - a.lon);
+  return mod(deg(Math.atan2(Math.sin(l) * Math.cos(q), Math.cos(p) * Math.sin(q) - Math.sin(p) * Math.cos(q) * Math.cos(l))));
+}
+function distance(a, b) {
+  const h = Math.sin(rad(b.lat - a.lat) / 2) ** 2 + Math.cos(rad(a.lat)) * Math.cos(rad(b.lat)) * Math.sin(rad(b.lon - a.lon) / 2) ** 2;
+  return 2 * R * Math.asin(Math.min(1, Math.sqrt(h)));
+}
+const crs3 = v => String(mod(Math.round(v))).padStart(3, '0');
+const chain = pts => pts.map((p, i) => ({ ...p, next: i < pts.length - 1 ? i + 1 : null }));
+const total = pts => pts.reduce((s, p) => s + (p.next == null ? 0 : distance(p, pts[p.next])), 0);
+
+/* ================= Input helpers ================= */
+/* Reads 41 00.46N, 4100.46N, 41°00.46'N, 41 00 27.6N, 410027.6N, N41 00.46, 41.00767N and 41.00767 (or -72.54783).
+   tidy is the same entry with its spacing added, for run-together digits. */
+function parseCoord(text, isLat) {
+  const [pos, neg, max] = isLat ? ['N', 'S', 85] : ['E', 'W', 180], wide = isLat ? 2 : 3;
+  const bad = { err: `Use ${isLat ? '41 00.46N or 41.00767' : '72 32.87W or -72.54783'}.` };
+  const s = text.toUpperCase().replace(/[°'′’"″”,:]/g, ' ').replace(/\s+/g, ' ').trim().replace(/^([NSEW]) ?(.*)$/, '$2$1');
+  const m = s.match(/^([\d. ]+?) ?([NSEW])$/);
+  let v, tidy;
+  if (m) {
+    const h = m[2]; let p = m[1].split(' ');
+    if (h !== pos && h !== neg) return { err: `${isLat ? 'Latitude' : 'Longitude'} ends in ${pos} or ${neg}.` };
+    const n = p[0].split('.')[0].length, joined = p.length === 1 && n > wide;
+    if (joined) {                                         // digits run together: DDMM.mm or DDMMSS.s (DDD for longitude)
+      const min = n === wide + 2 || (!isLat && n === 4), sec = n === wide + 4 || (!isLat && n === 6);
+      if (!min && !sec) return bad;
+      p = min ? [p[0].slice(0, n - 2), p[0].slice(n - 2)] : [p[0].slice(0, n - 4), p[0].slice(n - 4, n - 2), p[0].slice(n - 2)];
+    }
+    if (p.length > 3 || !p.every((x, i) => (i ? /^\d{1,2}(\.\d*)?$/ : /^\d{1,3}(\.\d*)?$/).test(x) && (i === p.length - 1 || !x.includes('.')))) return bad;
+    if (+p[1] >= 60) return { err: 'Minutes must be less than 60.' };
+    if (+p[2] >= 60) return { err: 'Seconds must be less than 60.' };
+    v = (+p[0] + (p[1] || 0) / 60 + (p[2] || 0) / 3600) * (h === neg ? -1 : 1);
+    if (joined) tidy = [+p[0], ...p.slice(1)].join(' ') + h;
+  } else if (/^[+-]?\d{1,3}(\.\d*)?$/.test(s)) v = +s;
+  else return /^\d[\d. ]*$/.test(s) ? { err: `Add ${pos} or ${neg} at the end.` } : bad;
+  return Math.abs(v) > max ? { err: `Must be within ${max} degrees.` } : { v, tidy };
+}
+function formatCoord(v, isLat) {
+  const h = Math.round(Math.abs(v) * 6000);               // hundredths of a minute, so 59.999 carries over
+  return `${Math.floor(h / 6000)} ${((h % 6000) / 100).toFixed(2).padStart(5, '0')}${isLat ? (v < 0 ? 'S' : 'N') : (v < 0 ? 'W' : 'E')}`;
+}
+const num = (k, label, def, min, max, opt = {}) => ({ k, label, def: String(def), type: 'num', min, max, ...opt });
+const text = (k, label, def, opt = {}) => ({ k, label, def, type: 'text', ...opt });
+const pick = (k, label, def, options) => ({ k, label, def, type: 'select', options });
+const place = (k, title, lat, lon, opt = {}) => [
+  { type: 'sub', title, pos: k },
+  { k: k + 'Lat', label: 'Latitude', def: String(lat), type: 'lat', ...opt },
+  { k: k + 'Lon', label: 'Longitude', def: String(lon), type: 'lon', ...opt }];
+const variation = [num('mv', 'Magnetic variation, degrees', 13, 0, 180), pick('mvDir', 'Variation direction', 'W', { E: 'East', W: 'West' })];
+const magVar = v => v.mvDir === 'E' ? v.mv : -v.mv;       // east positive
+
+/* ================= The five searches, one per worksheet =================
+   compute() returns { points, variation, handles, summary, warn }.
+   Each point: name, desc, lat, lon, next (index of the point its leg flies to, or null).
+   Points must be listed in flying order, because the CSV is written in that order for ForeFlight.
+   Points that are not flown to go last. reference is a line drawn on the map that is not a flown leg. */
+const SEARCHES = {
+  sector: {
+    tab: 'Sector', title: 'Sector Search',
+    fields: [
+      ...place('c', 'Center point', '40.987', '-72.519'),
+      text('name', 'Center name', 'CENTER', { wide: true }),
+      num('course', 'Entry course, degrees', 90, 0, 360), pick('ref', 'Course reference', 'T', { M: 'Magnetic', T: 'True' }),
+      ...variation,
+      num('sector', 'Degrees of each sector', 45, 10, 90), num('leg', 'Leg length from center, NM', 2, 0.1, 100)
+    ],
+    compute(v) {
+      const mv = magVar(v), crsT = mod(v.ref === 'M' ? v.course + mv : v.course), paths = Math.round(180 / v.sector);
+      const tpc = (v.leg + 0.5) * Math.cos(rad(v.sector)) + v.leg / 2, f = n => n.toFixed(1), pts = [];
+      const from = (b, d) => project(v.cLat, v.cLon, b, d);
+      for (let j = 1; j <= paths; j++) {
+        const c = mod(crsT + (j - 1) * (v.sector + 180)), m = crs3(c - mv), turn = mod(c + v.sector);
+        const turnM = crs3(+m + v.sector), backM = crs3(+m + v.sector + 180);
+        if (j === 1) pts.push({ name: 'IP', desc: `Initial Point: 1 NM before CSP1 on entry course ${m}°M`, ...from(c + 180, v.leg + 1) });
+        pts.push({ name: 'CSP' + j, arrow: 0.3, desc: `Commence Search Point ${j}: ${f(v.leg)} NM before center, inbound ${m}°M`, ...from(c + 180, v.leg) });
+        pts.push({ name: 'ESP' + j, desc: `Exit Search Point ${j}: ${f(v.leg)} NM past center, outbound ${m}°M`, ...from(c, v.leg) });
+        if (j === paths) break;
+        const a = from(c, v.leg + 0.5);
+        pts.push({ name: 'TPA' + j, desc: `Turn Point A${j}: 0.5 NM past ESP${j}, turn right ${+v.sector.toFixed(1)}° to ${turnM}°M`, ...a });
+        pts.push({ name: 'TPB' + j, desc: `Turn Point B${j}: ${f(v.leg / 2)} NM on ${turnM}°M, then turn right 90°`, ...project(a.lat, a.lon, turn, v.leg / 2) });
+        pts.push({ name: 'TPC' + j, desc: `Turn Point C${j}: intercept inbound course ${backM}°M to CSP${j + 1}`, ...from(turn, tpc) });
+      }
+      const points = chain(pts);
+      return { points, variation: mv, handles: [{ pos: 'c', label: v.name || 'Center' }],
+        summary: `${paths} paths through the center, ${total(points).toFixed(1)} NM in total.`,
+        warn: Math.abs(180 / v.sector - paths) > 0.0001 ? '180 must divide evenly by the sector degrees (for example 30, 45, 60 or 90).'
+          : tpc <= v.leg ? 'Sector too large: Turn Point C is not beyond the leg length.' : '' };
+    }
+  },
+
+  route: {
+    tab: 'Route', title: 'Route Search',
+    fields: [
+      num('passes', 'Complete passes (1 to 10)', 2, 1, 10, { int: true }), num('off', 'First pass offset right, NM', 0.5, 0, 50),
+      num('add', 'Added offset each pass, NM', 1, 0, 50, { wide: true }),
+      ...variation,
+      ...[['CCC', 'Start', '40.93', '-72.8'], ['TALMAGE', 'First Turn', '40.958', '-72.717'], ['21N', 'Second Turn', '40.987', '-72.519'], ['49Y', 'End', '41.056', '-72.36']]
+        .flatMap(([n, d, la, lo], i) => [
+          ...place('w' + i, `Waypoint ${i + 1}${i > 1 ? ' (optional)' : ''}`, la, lo, { optional: i > 1 }),
+          text(`w${i}Name`, 'Name', n), text(`w${i}Desc`, 'Description', d)])
+    ],
+    compute(v) {
+      const wp = [];
+      for (let i = 0; i < 4; i++) {
+        const lat = v[`w${i}Lat`], lon = v[`w${i}Lon`];
+        if (lat == null && lon == null) continue;
+        if (lat == null || lon == null) return { error: `Waypoint ${i + 1} needs both a latitude and a longitude.` };
+        wp.push({ lat, lon, pos: 'w' + i, name: v[`w${i}Name`] || 'WP' + (i + 1), desc: v[`w${i}Desc`] });
+      }
+      const n = wp.length, fwd = [], rev = [];
+      for (let i = 0; i < n - 1; i++) {
+        if (distance(wp[i], wp[i + 1]) < 0.01) return { error: `${wp[i].name} and ${wp[i + 1].name} are in the same place.` };
+        fwd.push(bearing(wp[i], wp[i + 1])); rev.push(bearing(wp[i + 1], wp[i]));
+      }
+      const pts = []; let sharp = false;
+      for (let p = 1; p <= v.passes; p++) for (let s = 0; s < 2 * n; s++) {
+        const out = s < n, i = out ? s : 2 * n - 1 - s, off = v.off + (p - 1) * v.add;
+        const hIn = out ? (i === 0 ? fwd[0] : mod(rev[i - 1] + 180)) : (i === n - 1 ? rev[n - 2] : mod(fwd[i] + 180));
+        const hOut = out ? (i === n - 1 ? mod(rev[n - 2] + 180) : fwd[i]) : (i === 0 ? mod(fwd[0] + 180) : rev[i - 1]);
+        const half = (mod(hOut - hIn + 180) - 180) / 2;    // half the turn: displace along the bisector so the offset stays constant
+        if (Math.abs(half) > 60) sharp = true;
+        pts.push({ name: `${wp[i].name}-P${p}-${out ? 'OUT' : 'RTN'}`,
+          desc: `Pass ${p} ${out ? 'outbound' : 'return'}, ${off.toFixed(1)} NM right of ${wp[i].name}${wp[i].desc ? ': ' + wp[i].desc : ''}`,
+          ...project(wp[i].lat, wp[i].lon, mod(hIn + half + 90), off / Math.cos(rad(half))) });
+      }
+      const points = chain(pts);
+      return { points, variation: magVar(v), handles: wp.map(w => ({ pos: w.pos, label: w.name })),
+        summary: `${v.passes} complete ${v.passes === 1 ? 'pass' : 'passes'} along ${n} waypoints, ${total(points).toFixed(1)} NM in total.`,
+        warn: sharp ? 'The route has a very sharp turn, which pushes the offset points far from that waypoint.' : '' };
+    }
+  },
+
+  creeping: {
+    tab: 'Creeping Line', title: 'Creeping Line Search',
+    fields: [
+      ...place('s', 'Start point', '40 55.78N', '72 47.93W'),
+      ...place('e', 'End point', '40 59.22N', '72 31.14W'),
+      num('space', 'Track spacing, NM', 1, 0.05, 50), num('leg', 'Leg length each side of course, NM', 2, 0.1, 100),
+      pick('side', 'Begin search on', 'L', { L: 'Left side', R: 'Right side' }), num('turnOff', 'Turn point offset past track end, NM', 0.5, 0, 10),
+      ...variation
+    ],
+    compute(v) {
+      const mv = magVar(v), s = { lat: v.sLat, lon: v.sLon }, e = { lat: v.eLat, lon: v.eLon }, dist = distance(s, e);
+      if (dist < 0.01) return { error: 'The start and end points are in the same place.' };
+      const crs = bearing(s, e), first = v.side === 'L' ? -1 : 1;          // -1 = left of course, +1 = right
+      const n = Math.max(2, Math.ceil(dist / v.space - 0.01) + 1);         // round up, so the last track reaches the end point
+      if (n > 100) return { error: `That needs ${n} tracks. Increase the track spacing to stay within 100.` };
+      const pts = [], mag = t => crs3(t - mv) + '°M';
+      for (let k = 0; k < n; k++) {
+        const mid = k ? project(s.lat, s.lon, crs, k * v.space) : s, c = k ? mod(bearing(mid, s) + 180) : crs;
+        const from = k % 2 ? -first : first, at = (side, d) => project(mid.lat, mid.lon, mod(c + 90 * side), d);
+        const hdg = mod(c - 90 * from), turnIn = from < 0 ? 'right' : 'left', turnOut = from < 0 ? 'left' : 'right';
+        const j = k + 1, nm = x => +x.toFixed(2) + ' NM';
+        if (k === 0) pts.push({ name: 'IP', desc: `Initial Point: 1 NM before CSP1 on heading ${mag(hdg)}`, ...at(from, v.leg + 1) });
+        // Turn points sit past the track ends, so the whole turn is flown outside the search area.
+        else if (v.turnOff) pts.push({ name: 'TPB' + k, desc: `Turn Point B${k}: turn ${turnIn} to ${mag(hdg)}, ${nm(v.turnOff)} before CSP${j}`, ...at(from, v.leg + v.turnOff) });
+        pts.push({ name: 'CSP' + j, ...at(from, v.leg),
+          desc: `Commence Search Point ${j}: ${k && !v.turnOff ? `turn ${turnIn}, ` : ''}begin track ${j} of ${n} on ${mag(hdg)}` });
+        pts.push({ name: 'ESP' + j, ...at(-from, v.leg),
+          desc: `Exit Search Point ${j}: end of track ${j}${j === n ? ', end of pattern' : v.turnOff ? '' : `, turn ${turnOut} to ${mag(c)} for ${nm(v.space)}`}` });
+        if (v.turnOff && j < n) pts.push({ name: 'TPA' + j, ...at(-from, v.leg + v.turnOff),
+          desc: `Turn Point A${j}: ${nm(v.turnOff)} past ESP${j}, turn ${turnOut} to ${mag(c)} for ${nm(v.space)}` });
+      }
+      const points = chain(pts), past = (n - 1) * v.space - dist;
+      return { points, variation: mv, reference: { a: s, b: e, dashed: true }, handles: [{ pos: 's', label: 'Start' }, { pos: 'e', label: 'End' }],
+        summary: `${n} tracks, each ${+(2 * v.leg).toFixed(2)} NM long and ${v.space} NM apart. The course is ${mag(crs)} (${crs3(crs)}° true) for ${dist.toFixed(1)} NM. ${total(points).toFixed(1)} NM in total including the IP.`
+          + (past > 0.05 ? ` The last track is ${past.toFixed(1)} NM past the end point.` : '') };
+    }
+  },
+
+  universal: {
+    fplNote: 'The .fpl flies IP1A to IP2A. WP99 is only in the CSV, because it is not flown to from IP2A.',
+    tab: 'Creeping Line Universal', title: 'Creeping Line Universal Search',
+    fields: [
+      ...place('s', 'Start point', '40 55.78N', '72 47.93W'),
+      num('course', 'Magnetic course, degrees', 90, 0, 360), num('leg', 'Leg length each side of course, NM', 2, 0.1, 100),
+      ...variation
+    ],
+    compute(v) {
+      const mv = magVar(v), c = mod(v.course + mv), at = (b, d) => project(v.sLat, v.sLon, mod(b), d);
+      // Flying order, straight across the start point. The sheet lists both IPs first, then both CSPs.
+      const points = chain([
+        { name: 'IP1A', desc: 'Initial_Point_1_A', ...at(c + 90, v.leg + 1) },
+        { name: 'CSP1', desc: 'Commence_Search_Point_1', ...at(c + 90, v.leg) },
+        { name: 'SP1A', desc: 'Start_Point_1_A', lat: v.sLat, lon: v.sLon },
+        { name: 'CSP2', desc: 'Commence_Search_Point_2', ...at(c - 90, v.leg) },
+        { name: 'IP2A', desc: 'Initial_Point_2_A', ...at(c - 90, v.leg + 1) }]);
+      points.push({ name: 'WP99', desc: '99_NM_Waypoint', ...at(c, 99), next: null, nofit: true });
+      return { points, variation: mv, reference: { a: points[2], b: points[5] }, handles: [{ pos: 's', label: 'Start' }],
+        summary: `Course line ${crs3(c)}° true, with search legs reaching ${v.leg} NM each side. WP99 marks the course 99 NM out from SP1A.` };
+    }
+  },
+
+  square: {
+    tab: 'Expanding Square', title: 'Expanding Square Search',
+    fields: [
+      ...place('s', 'Start point', '40.987', '-72.519'),
+      text('name', 'Start point name', 'SP'), text('desc', 'Description', 'Datum / pattern start'),
+      num('hdg', 'Entry heading, degrees', 360, 0, 360), pick('ref', 'Heading reference', 'M', { M: 'Magnetic', T: 'True' }),
+      ...variation,
+      num('space', 'Track spacing, NM', 1, 0.05, 50), num('legs', 'Number of legs (1 to 60)', 12, 1, 60, { int: true }),
+      pick('turn', 'Turn direction', 'R', { R: 'Right', L: 'Left' })
+    ],
+    compute(v) {
+      const mv = magVar(v), h = mod(v.ref === 'M' ? v.hdg + mv : v.hdg), sign = v.turn === 'L' ? -1 : 1, m0 = crs3(h - mv), name = v.name || 'SP';
+      const pts = [
+        { name: 'IP', desc: `Initial Point: 1 NM before ${name} on entry heading ${m0}°M`, ...project(v.sLat, v.sLon, mod(h + 180), 1) },
+        { name, desc: `${v.desc ? v.desc + ': ' : ''}begin leg 1 on ${m0}°M`, lat: v.sLat, lon: v.sLon }];
+      for (let j = 1; j <= v.legs; j++) {
+        const t = mod(h + (j - 1) * 90 * sign), d = Math.ceil(j / 2) * v.space, prev = pts[pts.length - 1], m = crs3(t - mv);
+        pts.push({ name: 'TP' + j, ...project(prev.lat, prev.lon, t, d),
+          desc: `End of leg ${j} (${d.toFixed(1)} NM on ${m}°M), ${j < v.legs ? `turn ${sign > 0 ? 'right' : 'left'} 90° to ${crs3(+m + 90 * sign)}°M` : 'end of pattern'}` });
+      }
+      const points = chain(pts);
+      return { points, variation: mv, handles: [{ pos: 's', label: name }],
+        summary: `Square reaches ${+(Math.ceil(v.legs / 2) * v.space).toFixed(2)} NM at the last leg, ${total(points).toFixed(1)} NM in total including the IP.` };
+    }
+  },
+
+  photo: {
+    fplNote: 'The .fpl flies all four sides, ending back at AP1. The target (TA) is only in the CSV.',
+    tab: 'Photo Recon', title: 'Photo Recon',
+    fields: [...place('t', 'Target center', '41 00.46N', '72 32.87W'), num('dist', 'Center to corner, NM', 0.465, 0.01, 50, { wide: true }),
+      text('tag', 'Short name for this search in ForeFlight', 'A1', { wide: true })],
+    compute(v) {
+      const ft = n => Math.round(n * FT_PER_NM).toLocaleString('en-US'), side = v.dist * Math.SQRT2;
+      const corner = (name, desc, b, next) => ({ name, desc, next, lat: v.tLat + v.dist * Math.cos(rad(b)) / 60,
+        lon: v.tLon + v.dist * Math.sin(rad(b)) / (60 * Math.cos(rad(v.tLat))) });
+      return { variation: null, handles: [{ pos: 't', label: 'TA' }],
+        // The target is not flown to, so it goes last, after the four corners in flying order.
+        points: [corner('AP1', 'NE', 45, 1), corner('AP2', 'SE', 135, 2), corner('AP3', 'SW', 225, 3), corner('AP4', 'NW', 315, 0),
+          { name: 'TA', desc: 'Target Area', lat: v.tLat, lon: v.tLon, next: null, plain: true }],
+        summary: `Each leg passes ${ft(side / 2)} ft from the target. The square is ${ft(side)} ft per side.` };
+    }
+  }
+};
+
+const touch = matchMedia('(any-pointer: coarse)').matches;
+document.documentElement.classList.toggle('touch', touch);
+
+/* ================= State ================= */
+const defaults = s => Object.fromEntries(s.fields.filter(f => f.k).map(f => [f.k, f.def]));
+const entries = Object.fromEntries(Object.entries(SEARCHES).map(([id, s]) => [id, defaults(s)]));   // each search keeps its own entries
+let current = 'sector', plan = null, active = 0, picking = null, elevSeq = 0, elevTimer;
+
+/* ================= Map ================= */
+let map, layers, handleLayer, onChart = false, tags = [], arrows = [];
+if (window.L) {
+  const esri = name => L.tileLayer(`https://server.arcgisonline.com/ArcGIS/rest/services/${name}/MapServer/tile/{z}/{y}/{x}`,
+    { maxZoom: 19, attribution: 'Tiles &copy; Esri and its data providers' });
+  const satellite = L.layerGroup([esri('World_Imagery'), esri('Reference/World_Transportation'), esri('Reference/World_Boundaries_and_Places')]);
+  // FAA publishes these charts only up to zoom 12, which is the full detail of the printed chart.
+  const faa = (name, minZoom, opt) => L.tileLayer(`https://tiles.arcgis.com/tiles/ssFJjBXIUyZDrSYZ/arcgis/rest/services/${name}/MapServer/tile/{z}/{y}/{x}`,
+    { minZoom, maxNativeZoom: 12, maxZoom: 19, attribution: 'Charts: FAA', ...opt });
+  const sectional = faa('VFR_Sectional', 8), tac = faa('VFR_Terminal', 10, { crossOrigin: 'anonymous', zIndex: 2 });
+  // Outside its coverage the terminal chart is served as plain white tiles: hide them so the sectional shows.
+  tac.on('tileload', ({ tile }) => {
+    const c = document.createElement('canvas'); c.width = c.height = 32;
+    const g = c.getContext('2d'); g.drawImage(tile, 0, 0, 32, 32);
+    if (g.getImageData(0, 0, 32, 32).data.every(v => v > 245)) tile.style.visibility = 'hidden';
+  });
+  const terminal = L.layerGroup([faa('VFR_Sectional', 8), tac]);
+  map = L.map('map', { layers: [satellite], maxZoom: 19, zoomSnap: 0.5 }).setView([41, -72.5], 11);
+  L.control.layers({
+    'Satellite with roads': satellite, 'Satellite only': esri('World_Imagery'), 'Streets': esri('World_Street_Map'),
+    'Topographic': esri('World_Topo_Map'), 'FAA VFR sectional': sectional, 'FAA terminal area chart': terminal
+  }, null, { collapsed: touch || innerWidth <= 900 }).addTo(map);
+  L.control.scale().addTo(map);
+  layers = L.layerGroup().addTo(map);
+  handleLayer = L.layerGroup().addTo(map);
+  map.on('baselayerchange', ({ layer }) => {
+    const was = onChart;
+    onChart = layer === sectional || layer === terminal;
+    $('chartMsg').hidden = !onChart;
+    if (onChart !== was) fitMap();
+  });
+  map.on('zoomend', declutter);
+  matchMedia('(orientation: portrait)').addEventListener('change', () => setTimeout(() => { map.invalidateSize({ animate: false }); fitMap(); }, 300));
+  map.on('click', e => { if (picking) { const p = picking; setPicking(null); movePlace(p, e.latlng); update({ fit: false }); } });
+} else {
+  $('map').innerHTML = '<p style="padding:24px">The map library could not load. Connect to the internet and reload. The waypoint table and export still work.</p>';
+}
+
+const near = (lon, ref) => lon - Math.round((lon - ref) / 360) * 360;          // keeps paths whole across the 180th meridian
+const latLng = p => [p.lat, near(p.lon, plan.points[0].lon)];
+const cssColor = n => getComputedStyle(document.documentElement).getPropertyValue(n).trim();
+
+function drawPath() {
+  if (!map) return;
+  layers.clearLayers(); tags = []; arrows = [];
+  const pts = plan.points, legs = pts.map((p, i) => i).filter(i => pts[i].next != null);
+  const line = i => [latLng(pts[i]), latLng(pts[pts[i].next])];
+  if (plan.reference) {
+    const { a, b, dashed } = plan.reference, course = [latLng(a), latLng(b)];
+    L.polyline(course, { color: '#0a0f14', weight: dashed ? 5 : 9, interactive: false }).addTo(layers);
+    L.polyline(course, { color: dashed ? '#fff' : cssColor('--route'), weight: dashed ? 2 : 5, dashArray: dashed ? '8 8' : null, interactive: false }).addTo(layers);
+  }
+  L.polyline(legs.map(line), { color: '#0a0f14', weight: 9, interactive: false }).addTo(layers);
+  legs.sort((a, b) => (a === active) - (b === active)).forEach(i => {          // active leg last, so it is on top
+    const color = cssColor(i === active ? '--active' : '--route'), [a, b] = line(i), t = pts[i].arrow ?? 0.5;
+    L.polyline([a, b], { color, weight: 5, lineCap: 'butt', interactive: !touch }).on('click', () => { if (!picking) setActive(i); }).addTo(layers);
+    if (touch) L.polyline([a, b], { opacity: 0, weight: 28 }).on('click', () => { if (!picking) setActive(i); }).addTo(layers);
+    const m = L.marker([a[0] + (b[0] - a[0]) * t, a[1] + (b[1] - a[1]) * t], { interactive: false, icon: L.divIcon({ className: 'arrow', iconSize: [22, 22],
+      html: `<svg width="22" height="22" viewBox="0 0 24 24" style="transform:rotate(${bearing(pts[i], pts[pts[i].next])}deg)"><path d="M12 2 21 20 12 16 3 20Z" fill="${color}" stroke="#0a0f14" stroke-width="2"/></svg>` }) }).addTo(layers);
+    arrows.push({ m, a, b });
+  });
+  const end = pts[active]?.next;
+  pts.forEach((p, i) => {
+    if (p.plain) return;
+    const on = i === end;
+    const m = L.marker(latLng(p), { title: p.name, icon: L.divIcon({ className: '', html: `<div class="hit"><div class="dia${on ? ' on' : ''}"></div></div>`, iconSize: touch ? [36, 36] : [14, 14] }) })
+      .bindTooltip(esc(p.name), { permanent: true, direction: 'right', offset: [10, 0], className: 'tag' })
+      .on('click', () => { if (!picking) setActive(i); }).addTo(layers);
+    tags.push({ m, first: i === active || on });
+  });
+  declutter();
+}
+function declutter() {
+  const boxes = [...document.querySelectorAll('.handle b')].map(e => e.getBoundingClientRect());
+  [...tags].sort((x, y) => y.first - x.first).forEach(({ m, first }) => {
+    const e = m.getTooltip().getElement(); if (!e) return;
+    const r = e.getBoundingClientRect();
+    const hit = !first && boxes.some(b => r.left < b.right && r.right > b.left && r.top < b.bottom && r.bottom > b.top);
+    e.style.visibility = hit ? 'hidden' : ''; if (!hit) boxes.push(r);
+  });
+  arrows.forEach(({ m, a, b }) => {
+    const e = m.getElement(); if (e) e.style.display = map.latLngToLayerPoint(a).distanceTo(map.latLngToLayerPoint(b)) < 45 ? 'none' : '';
+  });
+}
+function drawHandles() {
+  if (!map) return;
+  handleLayer.clearLayers();
+  plan.handles.forEach(h => {
+    const v = plan.values;
+    L.marker([v[h.pos + 'Lat'], near(v[h.pos + 'Lon'], plan.points[0].lon)], { draggable: true, zIndexOffset: 1000, title: `Drag to move ${h.label}`,
+      icon: L.divIcon({ className: '', html: `<div class="handle"><b>${esc(h.label)}</b></div>`, iconSize: [0, 0] }) })
+      .on('drag', e => { movePlace(h.pos, e.target.getLatLng()); update({ fit: false, handles: false }); })
+      .on('dragend', () => update({ fit: false })).addTo(handleLayer);
+  });
+}
+function fitMap() {
+  if (!map || !plan) return;
+  map.invalidateSize({ animate: false });                 // the panel may have changed size since the last draw
+  const wide = Math.max(...plan.points.map(p => p.name.length)) * 8 + 30;
+  map.fitBounds(plan.points.filter(p => !p.nofit).map(latLng), { animate: false, paddingTopLeft: [30, kbAble ? 64 : 40], paddingBottomRight: [Math.min(Math.max(wide, 200), $('map').clientWidth * 0.3), 50], maxZoom: onChart ? 13 : 19 });
+}
+function setPicking(pos) {
+  picking = pos;
+  $('map').classList.toggle('picking', !!pos);
+  document.querySelectorAll('.pick').forEach(b => { const on = b.dataset.pos === pos; b.setAttribute('aria-pressed', on); b.textContent = on ? (touch ? 'Tap the map' : 'Click the map') : 'Pick on map'; });
+}
+function movePlace(pos, ll) {
+  const w = ll.wrap();
+  [['Lat', formatCoord(w.lat, true)], ['Lon', formatCoord(w.lng, false)]].forEach(([s, t]) => { entries[current][pos + s] = t; $('f-' + pos + s).value = t; });
+}
+
+/* ================= Panel ================= */
+function drawForm() {
+  $('form').innerHTML = SEARCHES[current].fields.map(f => {
+    if (f.type === 'sub') return `<div class="sub"><b>${f.title}</b>${map ? `<button type="button" class="pick" data-pos="${f.pos}" aria-pressed="false">Pick on map</button>` : ''}</div>`;
+    const val = entries[current][f.k], id = 'f-' + f.k;
+    const input = f.type === 'select'
+      ? `<select id="${id}" data-k="${f.k}">${Object.entries(f.options).map(([o, t]) => `<option value="${o}"${o === val ? ' selected' : ''}>${t}</option>`).join('')}</select>`
+      : `<input id="${id}" data-k="${f.k}" value="${esc(val)}" autocomplete="off" spellcheck="false"${f.type === 'num' ? ' inputmode="decimal"' : ''} aria-describedby="${id}-e">`;
+    return `<label${f.wide ? ' class="wide"' : ''}>${f.label}${input}<span class="err" id="${id}-e"></span></label>`;
+  }).join('');
+  if (kbOn) kbInputs().forEach(kbPrepare);
+}
+function readForm() {
+  const v = {}; let ok = true;
+  for (const f of SEARCHES[current].fields) {
+    if (!f.k) continue;
+    const raw = entries[current][f.k].trim(); let err = '';
+    if (f.type === 'lat' || f.type === 'lon') {
+      if (!raw && f.optional) v[f.k] = null;
+      else { const r = parseCoord(raw, f.type === 'lat'); v[f.k] = r.v; err = r.err || ''; }
+    } else if (f.type === 'num') {
+      const n = raw === '' ? NaN : Number(raw); v[f.k] = n;
+      if (!(n >= f.min && n <= f.max) || (f.int && !Number.isInteger(n))) err = `Enter a ${f.int ? 'whole ' : ''}number from ${f.min} to ${f.max}.`;
+    } else v[f.k] = raw;
+    if (f.type !== 'select') { $(`f-${f.k}-e`).textContent = err; $('f-' + f.k).setAttribute('aria-invalid', !!err); }
+    if (err) ok = false;
+  }
+  return ok ? v : null;
+}
+/* Same color scale as the workbook: green at the lowest, yellow at the median, red at the highest. */
+function elevationScale(points) {
+  const s = points.filter(p => p.elev != null).map(p => p.elev).sort((a, b) => a - b), n = s.length;
+  if (!n || s[0] === s[n - 1]) return null;
+  const lo = s[0], hi = s[n - 1], midV = (s[(n - 1) >> 1] + s[n >> 1]) / 2;
+  const green = [99, 190, 123], yellow = [255, 235, 132], red = [248, 105, 107];
+  const mix = (a, b, t) => `rgb(${a.map((c, i) => Math.round(c + (b[i] - c) * t))})`;
+  return { lo, hi, color: e => e === lo ? mix(green, green, 0) : e <= midV ? mix(green, yellow, (e - lo) / (midV - lo)) : mix(yellow, red, (e - midV) / (hi - midV)) };
+}
+function drawElevationKey(scale) {
+  $('elevKey').hidden = !scale;
+  if (!scale) return;
+  const names = e => { const p = plan.points.filter(q => q.elev === e).map(q => q.name); return p.length > 2 ? `${p.length} points` : p.join(', '); };
+  $('elevLow').textContent = `Lowest ${Math.round(scale.lo)} ft (${names(scale.lo)})`;
+  $('elevHigh').textContent = `Highest ${Math.round(scale.hi)} ft (${names(scale.hi)})`;
+}
+function drawTable() {
+  const { points, variation: mv } = plan, scale = elevationScale(points);
+  const elev = e => e == null ? '–' : scale ? `<span class="elev" style="background:${scale.color(e)}">${Math.round(e)}</span>` : Math.round(e);
+  drawElevationKey(scale);
+  $('wps').innerHTML = points.map((p, i) => {
+    const q = p.next == null ? null : points[p.next];
+    const next = q ? `${crs3(bearing(p, q) - (mv ?? 0))}°${mv == null ? 'T' : 'M'}<small>${distance(p, q).toFixed(2)} NM</small>` : '–';
+    return `<tr data-i="${i}" class="${i === active ? 'on' : ''}"><td>${q ? `<button aria-pressed="${i === active}">${esc(p.name)}</button>` : `<b>${esc(p.name)}</b>`}<small>${esc(p.desc.replace(/_/g, ' '))}</small></td>
+      <td>${p.lat.toFixed(5)}<br>${p.lon.toFixed(5)}</td><td>${elev(p.elev)}</td><td>${next}</td></tr>`;
+  }).join('');
+}
+function setActive(i) {
+  if (plan.points[i].next == null) return;
+  active = i; drawPath();
+  document.querySelectorAll('#wps tr').forEach((tr, n) => { tr.classList.toggle('on', n === i); tr.querySelector('button')?.setAttribute('aria-pressed', n === i); });
+}
+function update({ fit = true, handles = true } = {}) {
+  clearTimeout(entryTimer); entryTimer = 0;
+  clearTimeout(elevTimer); elevSeq++;
+  $('elevRetry').hidden = true;
+  const values = readForm(), next = values && SEARCHES[current].compute(values);
+  const bad = !next || next.error;
+  document.querySelectorAll('.exports button').forEach(b => { b.disabled = !!bad; });
+  $('fplMsg').textContent = '';
+  $('warn').textContent = !next ? 'Fix the highlighted entry. The map and table show the last valid plan.' : next.error || next.warn || '';
+  if (bad) return;
+  plan = { ...next, values };
+  if (!plan.points[active] || plan.points[active].next == null) active = 0;
+  $('summary').textContent = plan.summary;
+  const tooLong = flownRoute().length > 300;
+  if (tooLong) $('saveFpl').disabled = true;
+  $('fplMsg').textContent = tooLong ? `The .fpl format allows 300 route points and this search has ${flownRoute().length}. Use wider spacing, or export the CSV.` : SEARCHES[current].fplNote || '';
+  drawPack();
+  drawTable();
+  if (handles) drawHandles();
+  if (fit) fitMap();
+  drawPath();
+  $('elevMsg').textContent = 'Loading elevations…';
+  elevTimer = setTimeout(loadElevations, 500);
+}
+function show(id) {
+  current = id; active = 0;
+  setPicking(null);
+  document.querySelectorAll('#tabs button').forEach(b => b.setAttribute('aria-pressed', b.dataset.id === id));
+  $('title').textContent = SEARCHES[id].title;
+  drawForm(); update();
+}
+/* Elevations: AWS terrain tiles first, then Open-Meteo (the workbook's source) if they fail. */
+const elevCache = new Map(), elevId = w => w.lat.toFixed(6) + ',' + w.lon.toFixed(6);
+const withTimeout = (promise, ms) => Promise.race([promise, new Promise((_, no) => setTimeout(() => no(new Error('timed out')), ms))]);
+async function fromOpenMeteo(list) {
+  if (list.length > 100) return [...await fromOpenMeteo(list.slice(0, 100)), ...await fromOpenMeteo(list.slice(100))];   // the service allows 100 per request
+  const q = k => list.map(w => w[k].toFixed(6)).join(',');
+  const r = await fetch(`https://api.open-meteo.com/v1/elevation?latitude=${q('lat')}&longitude=${q('lon')}`);
+  if (!r.ok) throw new Error('error ' + r.status);
+  const { elevation } = await r.json();
+  if (!Array.isArray(elevation) || elevation.length !== list.length || !elevation.every(Number.isFinite)) throw new Error('incomplete reply');
+  return elevation;
+}
+async function fromTerrainTiles(list) {
+  const n = 2 ** 13, tiles = new Map();
+  const tile = (x, y) => {
+    const k = x + '/' + y;
+    if (!tiles.has(k)) tiles.set(k, (async () => {
+      const img = new Image(); img.crossOrigin = 'anonymous';
+      img.src = `https://s3.amazonaws.com/elevation-tiles-prod/terrarium/13/${k}.png`;
+      await img.decode();
+      const c = document.createElement('canvas'); c.width = c.height = 256;
+      const g = c.getContext('2d', { willReadFrequently: true }); g.drawImage(img, 0, 0);
+      return g;
+    })());
+    return tiles.get(k);
+  };
+  return Promise.all(list.map(async w => {
+    const s = Math.sin(rad(w.lat)), x = mod((w.lon + 180) / 360 * n, n), y = (0.5 - Math.log((1 + s) / (1 - s)) / (4 * Math.PI)) * n;
+    const d = (await tile(Math.floor(x), Math.floor(y))).getImageData(Math.floor(x % 1 * 256), Math.floor(y % 1 * 256), 1, 1).data;
+    return Math.max(0, d[0] * 256 + d[1] + d[2] / 256 - 32768);   // these tiles include the sea floor, so show water as 0
+  }));
+}
+async function loadElevations() {
+  const seq = elevSeq, list = plan.points, need = list.filter(w => !elevCache.has(elevId(w)));
+  let failed = false;
+  if (need.length) {
+    $('elevMsg').textContent = 'Loading elevations…';
+    for (const [name, source] of [['AWS terrain tiles', fromTerrainTiles], ['Open-Meteo', fromOpenMeteo]]) {
+      failed = false;
+      try {
+        const m = await withTimeout(source(need), 8000);
+        need.forEach((w, i) => elevCache.set(elevId(w), { ft: m[i] * 3.28084, name }));
+        break;
+      } catch (e) { failed = true; console.warn(`Elevation source ${name} failed: ${e.message}`); }
+      if (seq !== elevSeq) return;
+    }
+  }
+  if (seq !== elevSeq) return;
+  list.forEach(w => { w.elev = elevCache.get(elevId(w))?.ft ?? null; });
+  drawTable();
+  $('elevRetry').hidden = !failed;
+  $('elevMsg').textContent = failed ? 'Elevations could not load from either source, so missing ones will be blank in the export. Check your internet connection.'
+    : `Approximate ground elevation from ${[...new Set(list.map(w => elevCache.get(elevId(w)).name))].join(' and ')}. Do not use it for obstacle clearance.`;
+}
+function csvText() {
+  const cell = t => { const s = String(t).replace(/°M/g, ' deg M').replace(/°/g, ' deg'); return /[",\r\n]/.test(s) ? `"${s.replace(/"/g, '""')}"` : s; };
+  return ['NM,DSC,LAT,LONG,ELV'].concat(plan.points.map(w =>
+    [w.name, w.desc, w.lat.toFixed(6), w.lon.toFixed(6), w.elev == null ? '' : Math.round(w.elev)].map(cell).join(','))).join('\r\n') + '\r\n';
+}
+
+/* ================= Events ================= */
+$('tabs').innerHTML = Object.entries(SEARCHES).map(([id, s]) => `<button data-id="${id}">${s.tab}</button>`).join('');
+$('tabs').onclick = e => { const b = e.target.closest('button'); if (b) show(b.dataset.id); };
+/* A half-typed latitude such as 4 is a valid place, so coordinates wait for N/S/E/W, for leaving the box, or for a pause. */
+let entryTimer = 0;
+const commit = () => { if (entryTimer) update(); };
+$('form').addEventListener('input', e => {
+  const k = e.target.dataset.k; if (!k) return;
+  entries[current][k] = e.target.value;
+  clearTimeout(entryTimer); entryTimer = 0;
+  if (/L(at|on)$/.test(k) && !/[NSEW]\s*$/i.test(e.target.value)) {
+    entryTimer = setTimeout(commit, 1500);
+    document.querySelectorAll('.exports button').forEach(b => { b.disabled = true; });      // the plan is out of date until then
+  } else update();
+});
+$('form').addEventListener('focusout', commit);
+$('form').addEventListener('click', e => { const b = e.target.closest('.pick'); if (b) setPicking(picking === b.dataset.pos ? null : b.dataset.pos); });
+addEventListener('keydown', e => { if (e.key === 'Escape') setPicking(null); });
+$('wps').onclick = e => { const tr = e.target.closest('tr'); if (tr) setActive(+tr.dataset.i); };
+$('elevRetry').onclick = loadElevations;
+/* Garmin FlightPlan v1. Identifiers: A-Z and 0-9, 12 characters at most, unique. Up to 300 route points. */
+function flownRoute() {
+  const r = [0], pts = plan.points;
+  for (let i = pts[0].next; i != null; i = pts[i].next) { r.push(i); if (i === 0) break; }   // a closed pattern ends back at its first point
+  return r;
+}
+function fplIds(points) {
+  const used = new Set(), clean = s => s.toUpperCase().replace(/[^A-Z0-9]/g, '');
+  return points.map((p, i) => {
+    const m = p.name.match(/^(.*)-(P\d+-(?:OUT|RTN))$/), tail = m ? clean(m[2]) : '';        // keep the pass and direction when shortening
+    const base = clean(m ? m[1] : p.name) || 'WP' + (i + 1);
+    let id = base.slice(0, 12 - tail.length) + tail;
+    for (let n = 2; used.has(id); n++) id = base.slice(0, 12 - tail.length - String(n).length) + n + tail;
+    used.add(id); return id;
+  });
+}
+function fplText() {
+  const route = flownRoute(), flown = [...new Set(route)].map(i => plan.points[i]), ids = fplIds(flown), id = new Map(flown.map((p, i) => [p, ids[i]]));
+  const plain = s => s.toUpperCase().replace(/[^A-Z0-9 /]+/g, ' ').trim().slice(0, 25);
+  return `<?xml version="1.0" encoding="utf-8"?>
+<flight-plan xmlns="http://www8.garmin.com/xmlschemas/FlightPlan/v1">
+  <created>${new Date().toISOString().replace(/\.\d+/, '')}</created>
+  <waypoint-table>
+${flown.map(p => `    <waypoint>
+      <identifier>${id.get(p)}</identifier>
+      <type>USER WAYPOINT</type>
+      <country-code></country-code>
+      <lat>${p.lat.toFixed(6)}</lat>
+      <lon>${p.lon.toFixed(6)}</lon>
+      <comment>${plain(p.name)}</comment>
+    </waypoint>`).join('\n')}
+  </waypoint-table>
+  <route>
+    <route-name>${plain(SEARCHES[current].title)}</route-name>
+    <flight-plan-index>1</flight-plan-index>
+${route.map(i => `    <route-point>
+      <waypoint-identifier>${id.get(plan.points[i])}</waypoint-identifier>
+      <waypoint-type>USER WAYPOINT</waypoint-type>
+      <waypoint-country-code></waypoint-country-code>
+    </route-point>`).join('\n')}
+  </route>
+</flight-plan>
+`;
+}
+
+const FORMATS = {
+  Csv: () => new File([csvText()], 'user_waypoints.csv', { type: 'text/csv' }),
+  Fpl: () => new File([fplText()], SEARCHES[current].tab.toLowerCase().replace(/ /g, '-') + '.fpl', { type: 'application/octet-stream' })
+};
+function download(file) {
+  const a = document.createElement('a');
+  a.href = URL.createObjectURL(file); a.download = file.name;
+  document.body.append(a); a.click(); a.remove();
+  setTimeout(() => URL.revokeObjectURL(a.href), 60000);    // Safari may still be asking about the download
+}
+for (const [kind, make] of Object.entries(FORMATS)) {
+  $('save' + kind).onclick = () => download(make());
+}
+
+/* ================= ForeFlight content pack (test) =================
+   A zip holding one folder: manifest.json and navdata/user_waypoints.csv, as described at https://foreflight.com/support/content-packs/
+   The route then names those points with CONTPACK@, as described at https://foreflight.com/support/app-urls/ */
+const packTag = () => (entries[current].tag || '').toUpperCase().replace(/[^A-Z0-9]/g, '').slice(0, 8);
+const packName = p => packTag() + '-' + p.name.toUpperCase().replace(/[^A-Z0-9_-]+/g, '_');
+const packFolder = () => 'CAP_' + packTag() + '_' + SEARCHES[current].tab.replace(/ /g, '_');
+const packRoute = () => flownRoute().map(i => 'CONTPACK@' + packName(plan.points[i])).join(' ');
+function packCsv() {
+  const quote = s => { s = s.replace(/°/g, ' deg').replace(/_/g, ' '); return !s || /[",\r\n]/.test(s) ? `"${s.replace(/"/g, '""')}"` : s; };
+  return plan.points.map(p => [packName(p), quote(p.desc), p.lat.toFixed(6), p.lon.toFixed(6)].join(',')).join('\n') + '\n';
+}
+function drawPack() {
+  $('pack').hidden = !('tag' in entries[current]);
+  if ($('pack').hidden) return;
+  const ok = !!packTag();
+  $('savePack').disabled = $('copyRoute').disabled = !ok;
+  $('packMsg').textContent = ok ? '' : 'Enter a short name made of letters or numbers, such as A1.';
+  $('routeText').textContent = ok ? packRoute() : '';
+}
+/* A plain zip writer: files are stored without compression, which every unzip tool reads. */
+function zip(files) {
+  const table = Array.from({ length: 256 }, (_, n) => { for (let k = 0; k < 8; k++) n = n & 1 ? 0xEDB88320 ^ (n >>> 1) : n >>> 1; return n >>> 0; });
+  const crc = b => { let c = ~0; for (const x of b) c = table[(c ^ x) & 255] ^ (c >>> 8); return ~c >>> 0; };
+  const bytes = a => a.flatMap(([v, n]) => Array.from({ length: n }, (_, i) => Math.floor(v / 256 ** i) % 256));
+  const d = new Date(), time = d.getHours() << 11 | d.getMinutes() << 5 | d.getSeconds() >> 1, date = d.getFullYear() - 1980 << 9 | d.getMonth() + 1 << 5 | d.getDate();
+  const out = [], central = []; let at = 0, size = 0;
+  for (const [path, text] of files) {
+    const name = new TextEncoder().encode(path), data = new TextEncoder().encode(text);
+    const common = [[20, 2], [0x800, 2], [0, 2], [time, 2], [date, 2], [crc(data), 4], [data.length, 4], [data.length, 4], [name.length, 2], [0, 2]];
+    const head = new Uint8Array(bytes([[0x04034B50, 4], ...common]));
+    const entry = new Uint8Array(bytes([[0x02014B50, 4], [20, 2], ...common, [0, 2], [0, 2], [0, 2], [path.endsWith('/') ? 16 : 0, 4], [at, 4]]));
+    out.push(head, name, data); central.push(entry, name);
+    at += head.length + name.length + data.length; size += entry.length + name.length;
+  }
+  return [...out, ...central, new Uint8Array(bytes([[0x06054B50, 4], [0, 2], [0, 2], [files.length, 2], [files.length, 2], [size, 4], [at, 4], [0, 2]]))];
+}
+function packFile() {
+  const dir = packFolder() + '/', manifest = { name: `CAP ${packTag()} ${SEARCHES[current].tab}`, abbreviation: packTag(), version: 1.0 };
+  return new File(zip([[dir, ''], [dir + 'manifest.json', JSON.stringify(manifest, null, 2)], [dir + 'navdata/', ''], [dir + 'navdata/user_waypoints.csv', packCsv()]]), packFolder() + '.zip', { type: 'application/zip' });
+}
+async function copyText(s) {
+  try { await navigator.clipboard.writeText(s); return true; } catch (e) { /* try the older way */ }
+  const a = document.createElement('textarea'); a.value = s; a.readOnly = true; a.style.cssText = 'position:fixed;top:0;opacity:0';
+  document.body.append(a); a.select(); a.setSelectionRange(0, s.length);
+  const ok = document.execCommand('copy'); a.remove(); return ok;
+}
+$('savePack').onclick = () => { download(packFile()); $('packMsg').textContent = `Exported ${packFolder()}.zip.`; };
+$('copyRoute').onclick = async () => { $('packMsg').textContent = await copyText(packRoute()) ? 'Route copied. Paste it in ForeFlight.' : 'Copying was blocked. Touch and hold the route below to select and copy it.'; };
+
+/* ================= Aviation keyboard (touch screens) =================
+   A web page cannot open ForeFlight's own keyboard, so this is a copy of its layout. inputmode="none" keeps the iPad's keyboard away. */
+const kbAble = matchMedia('(pointer: coarse)').matches;
+let kbOn = kbAble, kbField = null, kbPage = 'abc', kbShift = true, kbFresh = false, kbRepeat;
+try { if (localStorage.getItem('keyboard') === 'system') kbOn = false; } catch (e) { /* storage is off */ }
+const KB = {
+  abc: ['1 2 3 4 5 6 7 8 9 0 °', 'Q W E R T Y U I O P back', 'A S D F G H J K L next', 'shift Z X C V B N M . / shift', `num space ' " hide`],
+  num: ['1 2 3 N S back', '4 5 6 E W next', '7 8 9 . , -', `abc 0 ° ' " hide`]
+};
+const kbInputs = () => [...$('form').querySelectorAll('input')];
+const kbIsCoord = () => /L(at|on)$/.test(kbField?.dataset.k);
+function kbDraw() {
+  const svg = d => `<svg viewBox="0 0 24 24" aria-hidden="true"><path d="${d}"/></svg>`, last = kbInputs().pop() === kbField;
+  const special = {
+    back: ['Backspace', svg('M8 5h13v14H8l-6-7zM11.5 9l6 6M17.5 9l-6 6'), 1, 'dark'], next: [last ? 'Done' : 'Next box', last ? 'done' : 'next', kbPage === 'abc' ? 1.7 : 1, 'dark word'],
+    shift: ['Capital letters', svg('M12 3l8 9h-4v5H8v-5H4zM8 21h8'), 1, kbShift ? 'lit' : 'dark'], num: ['Numbers and symbols', '123', 2.2, 'dark word'], abc: ['Letters', 'ABC', 1, 'dark word'],
+    space: ['Space', '', 5.6, ''], hide: ['Hide keyboard', svg('M2 4h20v11H2zM5.5 8h.01M9 8h.01M12 8h.01M15 8h.01M18.5 8h.01M7 11.5h10M9 19l3 2 3-2'), 1, 'dark']
+  };
+  $('kb').innerHTML = KB[kbPage].map((row, r) => `<div class="keys${kbPage === 'abc' && r === 2 ? ' in' : ''}">${row.split(' ').map(k => {
+    const [label, face, grow, cls] = special[k] || ['', /[A-Z]/.test(k) && !kbShift && !kbIsCoord() ? k.toLowerCase() : k, 1, /[\d°]/.test(k) ? 'dark' : ''];
+    return `<button type="button" tabindex="-1" data-key="${esc(k)}" class="${cls}" style="flex-grow:${grow}"${label ? ` aria-label="${label}"` : ''}${k === 'shift' ? ` aria-pressed="${kbShift}"` : ''}><span${/^[NSEW]$/.test(k) ? ' class="nav"' : ''}>${face}</span></button>`;
+  }).join('')}</div>`).join('');
+}
+function kbSize() {
+  const h = $('kb').hidden ? 0 : $('kb').offsetHeight;
+  document.documentElement.style.setProperty('--kb', h + 'px');
+  document.documentElement.classList.toggle('kb-open', !!h);
+  map?.invalidateSize({ animate: false });
+}
+function kbOpen(field) {
+  const was = $('kb').hidden;
+  kbField = field; kbPage = SEARCHES[current].fields.find(f => f.k === field.dataset.k).type === 'num' ? 'num' : 'abc';
+  $('kb').hidden = false;
+  kbDraw(); if (was) { kbSize(); fitMap(); }
+  field.scrollIntoView({ block: 'center' });
+}
+function kbClose() {
+  clearInterval(kbRepeat); kbField = null;
+  if ($('kb').hidden) return;
+  $('kb').hidden = true; kbSize(); fitMap();
+}
+function kbType(s, back) {
+  const f = kbField; let a = f.selectionStart; const b = f.selectionEnd;
+  if (back && a === b) a = Math.max(0, a - 1);
+  f.setRangeText(s, a, b, 'end');
+  if (/^[NSEW]$/.test(s) && kbIsCoord()) { const { tidy } = parseCoord(f.value, /Lat$/.test(f.dataset.k)); if (tidy) f.value = tidy; }
+  f.dispatchEvent(new Event('input', { bubbles: true }));
+}
+function kbPress(k) {
+  if (!kbField?.isConnected) return kbClose();
+  if (k === 'back') kbType('', true);
+  else if (k === 'space') kbType(' ');
+  else if (k === 'shift') { kbShift = !kbShift; kbDraw(); }
+  else if (k === 'num' || k === 'abc') { kbPage = k; kbDraw(); }
+  else if (k === 'hide') { kbField.blur(); kbClose(); }
+  else if (k === 'next') {
+    const all = kbInputs(), to = all[all.indexOf(kbField) + 1];
+    if (!to) { kbField.blur(); return kbClose(); }
+    to.focus({ preventScroll: true }); to.select(); kbFresh = false; kbOpen(to);
+  } else kbType(kbShift || kbIsCoord() ? k : k.toLowerCase());
+}
+const kbLabel = () => { $('kbMode').textContent = kbOn ? 'System Keyboard' : 'Aviation Keyboard'; };      // names the one a tap switches to
+function kbSetMode(aviation) {
+  kbOn = aviation; kbLabel();
+  try { localStorage.setItem('keyboard', aviation ? 'aviation' : 'system'); } catch (e) { /* storage is off */ }
+  kbInputs().forEach(kbPrepare);
+}
+function kbPrepare(i) {
+  const usual = SEARCHES[current].fields.find(f => f.k === i.dataset.k).type === 'num' ? 'decimal' : 'text';
+  i.inputMode = kbOn ? 'none' : usual;
+}
+if (kbAble) {
+  $('kbMode').hidden = false; kbLabel();
+  document.documentElement.classList.add('kb-able');
+  $('form').addEventListener('focusin', () => { kbFresh = true; });
+  $('form').addEventListener('click', e => {
+    if (!kbOn || e.target.tagName !== 'INPUT') return;
+    if (kbFresh && !SEARCHES[current].fields.some(f => f.k === e.target.dataset.k && f.type === 'text')) e.target.select();   // first tap: typing replaces the old number
+    kbFresh = false;
+    if (kbField !== e.target) kbOpen(e.target);
+  });
+  // Wait a moment, so the tap that left the box lands before the page changes size.
+  $('form').addEventListener('focusout', () => setTimeout(() => { if (kbField && document.activeElement !== kbField) kbClose(); }, 250));
+  $('form').addEventListener('keydown', e => { if (e.isTrusted && kbField) kbClose(); });       // a real keyboard is attached
+  const kb = $('kb'), stop = () => { clearInterval(kbRepeat); kb.querySelectorAll('.down').forEach(b => b.classList.remove('down')); };
+  kb.addEventListener('pointerdown', e => {
+    e.preventDefault(); stop();
+    const b = e.target.closest('button'); if (!b) return;
+    b.classList.add('down'); kbPress(b.dataset.key);
+    if (b.dataset.key === 'back') { const t0 = Date.now(); kbRepeat = setInterval(() => { if (Date.now() - t0 > 450) kbPress('back'); }, 80); }
+  });
+  ['pointerup', 'pointercancel', 'pointerleave'].forEach(n => kb.addEventListener(n, stop));
+  kb.addEventListener('click', e => { const b = e.target.closest('button'); if (b && e.detail === 0) kbPress(b.dataset.key); });   // assistive tools
+  // Pressing a key must not take the focus, zoom the page or select text.
+  ['mousedown', 'touchstart'].forEach(n => kb.addEventListener(n, e => { if (e.cancelable) e.preventDefault(); }, { passive: false }));
+  $('kbMode').addEventListener('mousedown', e => e.preventDefault());                          // stay in the box being edited
+  $('kbMode').onclick = () => {
+    const f = kbInputs().find(i => i === document.activeElement);
+    kbSetMode(!kbOn); if (!kbOn) kbClose();
+    if (f) { f.blur(); f.focus({ preventScroll: true }); kbFresh = false; if (kbOn) kbOpen(f); }   // refocusing swaps the keyboard
+  };
+  // The iPad's own keyboard can slide the page up. Follow the visible area, so the button stays put.
+  const vv = window.visualViewport, pin = () => { $('kbMode').style.transform = vv.scale === 1 ? `translateY(${vv.offsetTop}px)` : ''; };
+  if (vv) { vv.addEventListener('resize', pin); vv.addEventListener('scroll', pin); }
+  addEventListener('resize', () => { if (kbField) { kbSize(); fitMap(); } });
+}
+
+show('sector');
+</script>
+</body>
+</html>
