@@ -43,7 +43,7 @@
   #warn { color: var(--warn); }
   #summary { margin: 14px 0 0; }
   .exports { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; margin-top: 14px; }
-  #routeText { margin: 10px 0 0; padding: 8px 10px; background: var(--field); border: 1px solid var(--line); border-radius: 5px; font: 13px/1.5 Consolas, ui-monospace, monospace; overflow-wrap: anywhere; -webkit-user-select: text; user-select: text; }
+  .route-text { margin: 4px 0 10px; padding: 8px 10px; background: var(--field); border: 1px solid var(--line); border-radius: 5px; font: 13px/1.5 Consolas, ui-monospace, monospace; overflow-wrap: anywhere; -webkit-user-select: text; user-select: text; }
   #pack ol { padding-left: 20px; }
   .exports .main { background: #0f7fa8; border-color: #0f7fa8; font-weight: 600; }
   .exports .main:hover:enabled { background: #0c6d91; }
@@ -141,13 +141,21 @@
     <h2>ForeFlight content pack (test)</h2>
     <div class="exports">
       <button id="savePack" class="main">1. Export content pack (.zip)</button>
-      <button id="copyRoute" class="main">2. Copy route</button>
+      <button id="openRoute" class="main">2. Open route in ForeFlight</button>
     </div>
     <p class="hint" id="packMsg" role="status"></p>
-    <p id="routeText"></p>
+    <p class="hint">Route by name (needs the content pack):</p>
+    <p id="routeText" class="route-text"></p>
+    <p class="hint">Route by coordinates (works without the pack):</p>
+    <p id="coordText" class="route-text"></p>
+    <div class="exports">
+      <button id="copyRoute">Copy route by name</button>
+      <button id="copyCoords">Copy route by coordinates</button>
+    </div>
     <ol class="hint">
       <li>Tap Export content pack. In the Files app, touch and hold the zip, tap Share, then ForeFlight. A plain tap unzips it instead.</li>
-      <li>Come back here and tap Copy route. In ForeFlight, open FPL on the Maps page, tap Edit and paste.</li>
+      <li>Come back here and tap Open route in ForeFlight.</li>
+      <li>If the route does not load, copy one of the routes above. In ForeFlight, open FPL on the Maps page, tap Edit and paste.</li>
     </ol>
   </section>
 
@@ -423,7 +431,7 @@ const SEARCHES = {
     fplNote: 'The .fpl flies all four sides, ending back at AP1. The target (TA) is only in the CSV.',
     tab: 'Photo Recon', title: 'Photo Recon',
     fields: [...place('t', 'Target center', '41 00.46N', '72 32.87W'), num('dist', 'Center to corner, NM', 0.465, 0.01, 50, { wide: true }),
-      text('tag', 'Short name for this search in ForeFlight', 'A1', { wide: true })],
+      text('tag', 'Short name for this search in ForeFlight', 'A2', { wide: true })],
     compute(v) {
       const ft = n => Math.round(n * FT_PER_NM).toLocaleString('en-US'), side = v.dist * Math.SQRT2;
       const corner = (name, desc, b, next) => ({ name, desc, next, lat: v.tLat + v.dist * Math.cos(rad(b)) / 60,
@@ -791,20 +799,24 @@ for (const [kind, make] of Object.entries(FORMATS)) {
    A zip holding one folder: manifest.json and navdata/user_waypoints.csv, as described at https://foreflight.com/support/content-packs/
    The route then names those points with CONTPACK@, as described at https://foreflight.com/support/app-urls/ */
 const packTag = () => (entries[current].tag || '').toUpperCase().replace(/[^A-Z0-9]/g, '').slice(0, 8);
-const packName = p => packTag() + '-' + p.name.toUpperCase().replace(/[^A-Z0-9_-]+/g, '_');
+const packName = p => packTag() + p.name.toUpperCase().replace(/[^A-Z0-9]+/g, '');
 const packFolder = () => 'CAP_' + packTag() + '_' + SEARCHES[current].tab.replace(/ /g, '_');
 const packRoute = () => flownRoute().map(i => 'CONTPACK@' + packName(plan.points[i])).join(' ');
+const ffCoord = (v, deg, pos, neg) => { const m = Math.round(Math.abs(v) * 6000); return String(Math.floor(m / 6000)).padStart(deg, '0') + (m % 6000 / 100).toFixed(2).padStart(5, '0') + (v < 0 ? neg : pos); };
+const coordRoute = () => flownRoute().map(i => plan.points[i]).map(p => ffCoord(p.lat, 2, 'N', 'S') + '/' + ffCoord(p.lon, 3, 'E', 'W')).join(' ');
+/* The first line is a header, as in the regular CSV: without one, ForeFlight appears to drop the first waypoint. */
 function packCsv() {
   const quote = s => { s = s.replace(/°/g, ' deg').replace(/_/g, ' '); return !s || /[",\r\n]/.test(s) ? `"${s.replace(/"/g, '""')}"` : s; };
-  return plan.points.map(p => [packName(p), quote(p.desc), p.lat.toFixed(6), p.lon.toFixed(6)].join(',')).join('\n') + '\n';
+  return 'WAYPOINT_NAME,Waypoint description,Lat,Lon\n' + plan.points.map(p => [packName(p), quote(p.desc), p.lat.toFixed(6), p.lon.toFixed(6)].join(',')).join('\n') + '\n';
 }
 function drawPack() {
   $('pack').hidden = !('tag' in entries[current]);
   if ($('pack').hidden) return;
   const ok = !!packTag();
-  $('savePack').disabled = $('copyRoute').disabled = !ok;
+  $('savePack').disabled = $('openRoute').disabled = $('copyRoute').disabled = !ok;
   $('packMsg').textContent = ok ? '' : 'Enter a short name made of letters or numbers, such as A1.';
   $('routeText').textContent = ok ? packRoute() : '';
+  $('coordText').textContent = coordRoute();
 }
 /* A plain zip writer: files are stored without compression, which every unzip tool reads. */
 function zip(files) {
@@ -827,14 +839,28 @@ function packFile() {
   const dir = packFolder() + '/', manifest = { name: `CAP ${packTag()} ${SEARCHES[current].tab}`, abbreviation: packTag(), version: 1.0 };
   return new File(zip([[dir, ''], [dir + 'manifest.json', JSON.stringify(manifest, null, 2)], [dir + 'navdata/', ''], [dir + 'navdata/user_waypoints.csv', packCsv()]]), packFolder() + '.zip', { type: 'application/zip' });
 }
+/* Copies during the tap itself, which Safari requires, then also uses the newer method where it is allowed. */
 async function copyText(s) {
-  try { await navigator.clipboard.writeText(s); return true; } catch (e) { /* try the older way */ }
-  const a = document.createElement('textarea'); a.value = s; a.readOnly = true; a.style.cssText = 'position:fixed;top:0;opacity:0';
-  document.body.append(a); a.select(); a.setSelectionRange(0, s.length);
-  const ok = document.execCommand('copy'); a.remove(); return ok;
+  const a = document.createElement('textarea'); a.value = s; a.readOnly = true; a.style.cssText = 'position:fixed;top:0;opacity:0;font-size:16px;-webkit-user-select:text;user-select:text';
+  document.body.append(a); a.focus({ preventScroll: true }); a.select(); a.setSelectionRange(0, s.length);
+  let ok = false; try { ok = document.execCommand('copy'); } catch (e) { /* the newer way may still work */ }
+  a.remove();
+  try { await navigator.clipboard.writeText(s); ok = true; } catch (e) { /* keep the first result */ }
+  return ok;
 }
+function copyButton(id, route) {
+  const b = $(id), label = b.textContent; let timer;
+  b.onclick = async () => {
+    const ok = await copyText(route());
+    b.textContent = ok ? 'Copied' : 'Copy blocked';
+    $('packMsg').textContent = ok ? '' : 'Copying was blocked. Touch and hold the route text to select and copy it.';
+    clearTimeout(timer); timer = setTimeout(() => { b.textContent = label; }, 2500);
+  };
+}
+copyButton('copyRoute', packRoute); copyButton('copyCoords', coordRoute);
 $('savePack').onclick = () => { download(packFile()); $('packMsg').textContent = `Exported ${packFolder()}.zip.`; };
-$('copyRoute').onclick = async () => { $('packMsg').textContent = await copyText(packRoute()) ? 'Route copied. Paste it in ForeFlight.' : 'Copying was blocked. Touch and hold the route below to select and copy it.'; };
+const routeUrl = () => 'foreflightmobile://maps/search?q=' + packRoute().replace(/ /g, '+');
+$('openRoute').onclick = () => { location.href = routeUrl(); };
 
 /* ================= Aviation keyboard (touch screens) =================
    A web page cannot open ForeFlight's own keyboard, so this is a copy of its layout. inputmode="none" keeps the iPad's keyboard away. */
