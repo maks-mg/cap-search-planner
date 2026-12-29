@@ -43,6 +43,7 @@
   #warn { color: var(--warn); }
   #summary { margin: 14px 0 0; }
   .exports { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; margin-top: 14px; }
+  #openFF { grid-column: 1 / -1; }
   .exports .main { background: #0f7fa8; border-color: #0f7fa8; font-weight: 600; }
   .exports .main:hover:enabled { background: #0c6d91; }
 
@@ -104,7 +105,10 @@
   #kb { position: fixed; left: 0; right: 0; bottom: 0; z-index: 2000; height: calc(5 * clamp(44px, 8vh, 68px)); display: flex; flex-direction: column; gap: 8px;
     padding: 8px 6px calc(8px + env(safe-area-inset-bottom)); background: #1a232d; border-top: 1px solid #000;
     touch-action: none; -webkit-user-select: none; user-select: none; -webkit-touch-callout: none; }
-  #kb[hidden], #kbMode[hidden], #kbSys[hidden] { display: none; }
+  #kb[hidden], #kbMode[hidden] { display: none; }
+  /* One keyboard switch, always in the top right corner. The map's layer menu sits below it. */
+  #kbMode { position: fixed; right: 12px; top: 12px; z-index: 2000; width: 176px; height: 44px; border-radius: 22px; padding: 0; background: #3b444d; border-color: #dfe5ea; }
+  .kb-able .leaflet-top.leaflet-right { top: 56px; }
   #kb .keys { flex: 1; display: flex; gap: 8px; min-height: 0; }
   #kb .keys.in { padding-left: 3%; }
   .touch #kb .keys button { flex: 1 1 0; min-width: 0; min-height: 0; padding: 0; display: grid; place-items: center; font-size: 21px; color: #fff;
@@ -115,9 +119,6 @@
   .touch #kb .keys button.word { font-size: 17px; }
   #kb .nav { text-decoration: underline; text-decoration-thickness: 2px; text-underline-offset: 6px; }
   #kb svg { display: block; width: 28px; height: 28px; fill: none; stroke: currentColor; stroke-width: 1.7; stroke-linejoin: round; stroke-linecap: round; }
-  #kbSys { position: fixed; right: 12px; bottom: calc(var(--kb) + 10px); z-index: 2000; border-radius: 22px; padding: 6px 18px; background: #3b444d; border-color: #dfe5ea; }
-  @media (max-width: 900px) { #kbSys { bottom: calc(var(--kb) + (100vh - var(--kb)) / 2 + 26px); bottom: calc(var(--kb) + (100dvh - var(--kb)) / 2 + 26px); } }   /* over the map, not the inputs */
-  #kbMode { position: sticky; top: 0; z-index: 5; margin-top: 12px; }
   @media (max-width: 600px) { #kb, #kb .keys { gap: 5px; } .touch #kb .keys button { font-size: 18px; } .touch #kb .keys button.word { font-size: 14px; } }
 </style>
 </head>
@@ -125,16 +126,14 @@
 <aside>
   <h1>CAP Search Planner</h1>
   <div id="tabs" role="group" aria-label="Search type"></div>
-  <button id="kbMode" type="button" hidden>Use aviation keyboard</button>
   <h2 id="title"></h2>
   <div id="form"></div>
   <p id="summary"></p>
   <p class="hint" id="warn" role="status"></p>
   <p class="hint" id="chartMsg" hidden>FAA charts have a fixed level of detail. Zooming in close enlarges them without making them sharper. Where there is no terminal chart, the sectional shows instead.</p>
   <div class="exports">
-    <button id="shareFpl" class="main" hidden>Share flight plan (.fpl)</button>
-    <button id="shareCsv" hidden>Share waypoints (.csv)</button>
-    <button id="saveFpl" class="main">Export flight plan (.fpl)</button>
+    <button id="openFF" class="main" hidden>Open in ForeFlight</button>
+    <button id="saveFpl">Export flight plan (.fpl)</button>
     <button id="saveCsv">Export waypoints (.csv)</button>
   </div>
   <p class="hint" id="fplMsg"></p>
@@ -151,17 +150,20 @@
 
   <details>
     <summary>Import to ForeFlight</summary>
+    <p><b>Open in ForeFlight</b> (iPad and iPhone) sends the route straight to ForeFlight's Maps page. If Safari asks, tap Open. Points show as coordinates, rounded to 0.01 minute, instead of names.</p>
     <p><b>Flight plan (.fpl)</b> holds the route in flying order. Names are shortened to 12 letters and numbers, so TALMAGE-P1-OUT becomes TALMAGEP1OUT.</p>
-    <p><b>Waypoints (.csv)</b> holds every point with its description and elevation. The file name must stay exactly user_waypoints.csv.</p>
+    <p><b>Waypoints (.csv)</b> holds every point with its name, description and elevation. The file name must stay exactly user_waypoints.csv. ForeFlight does not accept a .csv by email or from the share menu.</p>
+    <p>To load either file with a cable:</p>
     <ol>
-      <li>On an iPad, if you see a Share button, tap it and choose ForeFlight.</li>
-      <li>Otherwise, export the file, email it to yourself and open it on your Apple device.</li>
-      <li>Send it to ForeFlight with the share icon and follow the prompts.</li>
+      <li>Connect the iPad to the computer. Open Finder on a Mac, or iTunes on Windows, and select the iPad.</li>
+      <li>Open Files (Finder) or File Sharing (iTunes) and drag the file onto ForeFlight.</li>
+      <li>Open ForeFlight. A flight plan opens as the route. For waypoints, go to More &gt; Custom Content &gt; User Waypoints and choose User Waypoints when asked.</li>
     </ol>
+    <p>Importing a waypoint replaces any saved ForeFlight waypoint that has the same name.</p>
   </details>
 </aside>
 <div id="map" role="region" aria-label="Map of search waypoints and path"></div>
-<button id="kbSys" type="button" tabindex="-1" hidden>System Keyboard</button>
+<button id="kbMode" type="button" hidden></button>
 <div id="kb" role="group" aria-label="Aviation keyboard" hidden></div>
 
 <script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js"
@@ -446,7 +448,7 @@ if (window.L) {
   L.control.layers({
     'Satellite with roads': satellite, 'Satellite only': esri('World_Imagery'), 'Streets': esri('World_Street_Map'),
     'Topographic': esri('World_Topo_Map'), 'FAA VFR sectional': sectional, 'FAA terminal area chart': terminal
-  }, null, { collapsed: innerWidth <= 900 }).addTo(map);
+  }, null, { collapsed: touch || innerWidth <= 900 }).addTo(map);
   L.control.scale().addTo(map);
   layers = L.layerGroup().addTo(map);
   handleLayer = L.layerGroup().addTo(map);
@@ -524,7 +526,7 @@ function fitMap() {
   if (!map || !plan) return;
   map.invalidateSize({ animate: false });                 // the panel may have changed size since the last draw
   const wide = Math.max(...plan.points.map(p => p.name.length)) * 8 + 30;
-  map.fitBounds(plan.points.filter(p => !p.nofit).map(latLng), { animate: false, paddingTopLeft: [30, 40], paddingBottomRight: [Math.min(Math.max(wide, 200), $('map').clientWidth * 0.3), 50], maxZoom: onChart ? 13 : 19 });
+  map.fitBounds(plan.points.filter(p => !p.nofit).map(latLng), { animate: false, paddingTopLeft: [30, kbAble ? 64 : 40], paddingBottomRight: [Math.min(Math.max(wide, 200), $('map').clientWidth * 0.3), 50], maxZoom: onChart ? 13 : 19 });
 }
 function setPicking(pos) {
   picking = pos;
@@ -611,7 +613,7 @@ function update({ fit = true, handles = true } = {}) {
   if (!plan.points[active] || plan.points[active].next == null) active = 0;
   $('summary').textContent = plan.summary;
   const tooLong = flownRoute().length > 300;
-  if (tooLong) $('saveFpl').disabled = $('shareFpl').disabled = true;
+  if (tooLong) $('saveFpl').disabled = true;
   $('fplMsg').textContent = tooLong ? `The .fpl format allows 300 route points and this search has ${flownRoute().length}. Use wider spacing, or export the CSV.` : SEARCHES[current].fplNote || '';
   drawTable();
   if (handles) drawHandles();
@@ -764,16 +766,19 @@ function download(file) {
 }
 for (const [kind, make] of Object.entries(FORMATS)) {
   $('save' + kind).onclick = () => download(make());
-  // The share sheet needs a secure (https) page and a browser that can share this kind of file, such as Safari on iPad.
-  let can = false;
-  try { can = touch && !!navigator.canShare?.({ files: [new File(['x'], kind === 'Csv' ? 'user_waypoints.csv' : 'plan.fpl', { type: kind === 'Csv' ? 'text/csv' : 'application/octet-stream' })] }); } catch (e) { /* not supported */ }
-  $('share' + kind).hidden = !can;
-  $('share' + kind).onclick = async () => {
-    const file = make();
-    try { await navigator.share({ files: [file] }); }
-    catch (e) { if (e.name !== 'AbortError') download(file); }   // AbortError: the user closed the share sheet
-  };
 }
+
+/* ForeFlight's own link for opening a route on its Maps page: https://foreflight.com/support/app-urls/
+   Points are sent as DDMM.mm coordinates (4100.46N/07232.87W), because the names are not known to ForeFlight. */
+function foreflightUrl() {
+  const part = (v, wide, pos, neg) => {
+    const h = Math.round(Math.abs(v) * 6000);              // hundredths of a minute, so 59.999 carries over
+    return String(Math.floor(h / 6000)).padStart(wide, '0') + ((h % 6000) / 100).toFixed(2).padStart(5, '0') + (v < 0 ? neg : pos);
+  };
+  return 'foreflightmobile://maps/search?q=' + flownRoute().map(i => plan.points[i]).map(p => part(p.lat, 2, 'N', 'S') + '/' + part(p.lon, 3, 'E', 'W')).join('+');
+}
+$('openFF').hidden = !touch;                               // ForeFlight runs on iPad and iPhone only
+$('openFF').onclick = () => { const a = document.createElement('a'); a.href = foreflightUrl(); a.click(); };
 /* ================= Aviation keyboard (touch screens) =================
    A web page cannot open ForeFlight's own keyboard, so this is a copy of its layout. inputmode="none" keeps the iPad's keyboard away. */
 const kbAble = matchMedia('(pointer: coarse)').matches;
@@ -806,14 +811,14 @@ function kbSize() {
 function kbOpen(field) {
   const was = $('kb').hidden;
   kbField = field; kbPage = SEARCHES[current].fields.find(f => f.k === field.dataset.k).type === 'num' ? 'num' : 'abc';
-  $('kb').hidden = $('kbSys').hidden = false;
+  $('kb').hidden = false;
   kbDraw(); if (was) { kbSize(); fitMap(); }
   field.scrollIntoView({ block: 'center' });
 }
 function kbClose() {
   clearInterval(kbRepeat); kbField = null;
   if ($('kb').hidden) return;
-  $('kb').hidden = $('kbSys').hidden = true; kbSize(); fitMap();
+  $('kb').hidden = true; kbSize(); fitMap();
 }
 function kbType(s, back) {
   const f = kbField; let a = f.selectionStart; const b = f.selectionEnd;
@@ -835,8 +840,9 @@ function kbPress(k) {
     to.focus({ preventScroll: true }); to.select(); kbFresh = false; kbOpen(to);
   } else kbType(kbShift || kbIsCoord() ? k : k.toLowerCase());
 }
+const kbLabel = () => { $('kbMode').textContent = kbOn ? 'System Keyboard' : 'Aviation Keyboard'; };      // names the one a tap switches to
 function kbSetMode(aviation) {
-  kbOn = aviation; $('kbMode').hidden = aviation;
+  kbOn = aviation; kbLabel();
   try { localStorage.setItem('keyboard', aviation ? 'aviation' : 'system'); } catch (e) { /* storage is off */ }
   kbInputs().forEach(kbPrepare);
 }
@@ -845,7 +851,8 @@ function kbPrepare(i) {
   i.inputMode = kbOn ? 'none' : usual;
 }
 if (kbAble) {
-  $('kbMode').hidden = kbOn;
+  $('kbMode').hidden = false; kbLabel();
+  document.documentElement.classList.add('kb-able');
   $('form').addEventListener('focusin', () => { kbFresh = true; });
   $('form').addEventListener('click', e => {
     if (!kbOn || e.target.tagName !== 'INPUT') return;
@@ -867,9 +874,15 @@ if (kbAble) {
   kb.addEventListener('click', e => { const b = e.target.closest('button'); if (b && e.detail === 0) kbPress(b.dataset.key); });   // assistive tools
   // Pressing a key must not take the focus, zoom the page or select text.
   ['mousedown', 'touchstart'].forEach(n => kb.addEventListener(n, e => { if (e.cancelable) e.preventDefault(); }, { passive: false }));
-  $('kbSys').addEventListener('mousedown', e => e.preventDefault());
-  $('kbSys').onclick = () => { const f = kbField; kbSetMode(false); kbClose(); if (f) { f.blur(); f.focus(); } };
-  $('kbMode').onclick = () => { document.activeElement.blur(); kbSetMode(true); };
+  $('kbMode').addEventListener('mousedown', e => e.preventDefault());                          // stay in the box being edited
+  $('kbMode').onclick = () => {
+    const f = kbInputs().find(i => i === document.activeElement);
+    kbSetMode(!kbOn); if (!kbOn) kbClose();
+    if (f) { f.blur(); f.focus({ preventScroll: true }); kbFresh = false; if (kbOn) kbOpen(f); }   // refocusing swaps the keyboard
+  };
+  // The iPad's own keyboard can slide the page up. Follow the visible area, so the button stays put.
+  const vv = window.visualViewport, pin = () => { $('kbMode').style.transform = vv.scale === 1 ? `translateY(${vv.offsetTop}px)` : ''; };
+  if (vv) { vv.addEventListener('resize', pin); vv.addEventListener('scroll', pin); }
   addEventListener('resize', () => { if (kbField) { kbSize(); fitMap(); } });
 }
 
