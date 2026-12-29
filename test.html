@@ -563,9 +563,10 @@ SEARCHES.photo = {
 };
 
 /* ================= Polygon =================
-   Parallel tracks along the longest side, flown either way, or on a heading the user enters. They start on the side of the start
-   corner. Each track looks after a strip of the area and runs as far as the area reaches anywhere in that strip, so slanted edges
-   are covered too. Along the longest side, the direction and the start corner follow each other. */
+   Parallel tracks. Along the longest side, the first track lies on that side and the rest step across the area at the exact spacing,
+   so the last one is at or past the far edge. On a heading the user enters, the tracks start on the side of the start corner, half a
+   space inside the area, and close up to fit. Each track looks after a strip of the area and runs as far as the area reaches anywhere
+   in that strip, so slanted edges are covered too. */
 const MAX_CORNERS = 8;
 SEARCHES.polygon = {
   tab: 'Polygon', title: 'Polygon Search',
@@ -576,31 +577,25 @@ SEARCHES.polygon = {
       .flatMap(([la, lo], i) => place('p' + i, `Corner ${i + 1}`, la, lo, { when: e => i < +e.n })).map((f, i) => ({ ...f, when: e => Math.floor(i / 3) < +e.n })),
     { ...pick('dir', 'Direction of first track', 'a', { a: 'Along the longest side', b: 'Along the longest side, the other way', own: 'Enter my own heading' }), wide: true },
     num('hdg', 'Entry heading, degrees', 90, 0, 360, { when: e => e.dir === 'own' }), { ...pick('ref', 'Heading reference', 'T', { M: 'Magnetic', T: 'True' }), when: e => e.dir === 'own' },
-    { ...pick('start', 'Start at corner', '1', Object.fromEntries(Array.from({ length: MAX_CORNERS }, (_, i) => [i + 1, `Corner ${i + 1}`]))), wide: true, upTo: e => +e.n },
+    { ...pick('start', 'Start at corner', '1', Object.fromEntries(Array.from({ length: MAX_CORNERS }, (_, i) => [i + 1, `Corner ${i + 1}`]))), wide: true, upTo: e => +e.n, when: e => e.dir === 'own' },
     ...variation,
     num('space', 'Track spacing, NM', 1, 0.05, 50), num('turnOff', 'Turn point offset past track end, NM', 0.5, 0, 10)
   ],
-  /* A new direction moves the start to the corner it begins at. A heading of your own starts out as the one just flown. */
-  edited(e, k, was) {
+  /* A heading of your own starts out as the one just flown, from the same corner. */
+  edited(e, k) {
     if (+e.start > +e.n) e.start = '1';                    // that corner is gone
-    if (k !== 'dir' || !plan) return;
-    if (e.dir === 'own') { e.hdg = String(Math.round(plan.heading) || 360); e.ref = 'T'; return; }
-    const r = this.lay({ ...draft, dir: e.dir }); if (!r.error) e.start = String(r.best + 1);
+    if (k !== 'dir' || e.dir !== 'own' || !plan) return;
+    e.hdg = String(Math.round(plan.heading) || 360); e.ref = 'T'; e.start = String(plan.best + 1);
+    const r = this.compute({ ...draft, dir: 'own', hdg: +e.hdg, ref: 'T', start: e.start }); if (!r.error) e.start = String(r.best + 1);
   },
   compute(v) {
-    const r = this.lay(v), k0 = +v.start - 1;
-    if (r.error || v.dir === 'own' || r.best === k0) return r;
-    const dir = v.dir === 'a' ? 'b' : 'a', other = this.lay({ ...v, dir });
-    return other.best === k0 ? { ...other, sync: { dir } } : r;
-  },
-  lay(v) {
     const n = +v.n, mv = magVar(v), mag = b => crs3(b - mv) + '°M', nm = x => +x.toFixed(2) + ' NM';
-    const cs = Array.from({ length: n }, (_, i) => ({ lat: v[`p${i}Lat`], lon: v[`p${i}Lon`] })), k0 = +v.start - 1;
+    const cs = Array.from({ length: n }, (_, i) => ({ lat: v[`p${i}Lat`], lon: v[`p${i}Lon`] })), own = v.dir === 'own', k0 = own ? +v.start - 1 : 0;
     if (k0 >= n) return { error: `This area has only ${n} corners. Choose a start corner from 1 to ${n}.` };
     const lon0 = cs[0].lon, f = frame({ lat: cs.reduce((s, c) => s + c.lat, 0) / n, lon: mod(cs.reduce((s, c) => s + near(c.lon, lon0), 0) / n + 540) - 180 });
     const xy = cs.map(f.to), side = i => { const [a, b] = [xy[i], xy[(i + 1) % n]]; return [b[0] - a[0], b[1] - a[1]]; };
     let L = 0; for (let i = 1; i < n; i++) if (Math.hypot(...side(i)) > Math.hypot(...side(L)) + 0.01) L = i;
-    const along = mod(Math.atan2(...side(L)) * 180 / Math.PI), h = v.dir === 'own' ? mod(v.ref === 'M' ? v.hdg + mv : v.hdg) : mod(along + (v.dir === 'b' ? 180 : 0));
+    const along = mod(Math.atan2(...side(L)) * 180 / Math.PI), h = own ? mod(v.ref === 'M' ? v.hdg + mv : v.hdg) : mod(along + (v.dir === 'b' ? 180 : 0));
     // a runs along the first track's heading and t to its right
     const u = [Math.sin(rad(h)), Math.cos(rad(h))], q = xy.map(([x, y]) => { return { a: x * u[0] + y * u[1], t: x * u[1] - y * u[0] }; });
     const back = (a, t) => f.from(a * u[0] + t * u[1], a * u[1] - t * u[0]);
@@ -613,15 +608,18 @@ SEARCHES.polygon = {
     }
     const lo = Math.min(...q.map(p => p.t)), hi = Math.max(...q.map(p => p.t)), width = hi - lo;
     if (width < 0.02) return { error: 'The corners are in a straight line on this heading, so there is no area to search.' };
-    const count = Math.max(1, Math.ceil(width / v.space - 0.001)), gap = width / count;
+    const edge = q[L].t, reach = Math.max(hi - edge, edge - lo), count = own ? Math.max(1, Math.ceil(width / v.space - 0.001)) : Math.ceil(reach / v.space - 0.02) + 1, gap = own ? width / count : v.space;
     if (count > 100) return { error: `That needs ${count} tracks. Increase the track spacing to stay within 100.` };
-    const sweep = q[k0].t - lo <= hi - q[k0].t ? 1 : -1, tracks = [];
+    const sweep = own ? (q[k0].t - lo <= hi - q[k0].t ? 1 : -1) : hi - edge >= edge - lo ? 1 : -1, tracks = [];
     for (let k = 0; k < count; k++) {
-      const t = (sweep > 0 ? lo : hi) + sweep * (k + 0.5) * gap, a = [];
+      const t = own ? (sweep > 0 ? lo : hi) + sweep * (k + 0.5) * gap : edge + sweep * k * gap, a = [];
+      // The strip. The last track along the longest side may be past the area, so it takes its length from what it has just passed.
+      let near = -gap / 2; if (!own && k === count - 1) near = Math.min(near, reach - k * gap - gap / 2);
+      const strip = [t + sweep * near, t + sweep * gap / 2], inStrip = x => (x - strip[0]) * sweep >= -1e-9 && (x - strip[1]) * sweep <= 1e-9;
       q.forEach((p, i) => {
         const r = q[(i + 1) % n];
-        if (Math.abs(p.t - t) <= gap / 2 + 1e-9) a.push(p.a);
-        for (const e of [t - gap / 2, t + gap / 2]) if ((p.t - e) * (r.t - e) < 0) a.push(p.a + (r.a - p.a) * (e - p.t) / (r.t - p.t));
+        if (inStrip(p.t)) a.push(p.a);
+        for (const e of strip) if ((p.t - e) * (r.t - e) < 0) a.push(p.a + (r.a - p.a) * (e - p.t) / (r.t - p.t));
       });
       const ends = [Math.min(...a), Math.max(...a)], dir = k % 2 ? -1 : 1;
       tracks.push({ t, dir, from: ends[dir > 0 ? 0 : 1], to: ends[dir > 0 ? 1 : 0] });
@@ -638,9 +636,9 @@ SEARCHES.polygon = {
     });
     const points = chain(pts), far = c => distance(c, points[1]), best = cs.reduce((m, c, i) => far(c) < far(cs[m]) - 0.01 ? i : m, k0);
     return { points, variation: mv, outline: cs, best, heading: h, handles: cs.map((c, i) => ({ pos: 'p' + i, label: `Corner ${i + 1}` })),
-      summary: `${count} ${count === 1 ? 'track' : 'tracks'}, ${nm(gap)} apart${v.space - gap > 0.005 ? ` (closed up from ${nm(v.space)} so they fit the area evenly)` : ''}. ${total(points).toFixed(1)} NM in total including the IP.`,
+      summary: `${count} ${count === 1 ? 'track' : 'tracks'}, ${nm(gap)} apart${v.space - gap > 0.005 ? ` (closed up from ${nm(v.space)} so they fit the area evenly)` : ''}.${own ? '' : ` The first is on the longest side${(count - 1) * gap - reach > 0.005 ? `, and the last is ${nm((count - 1) * gap - reach)} past the area` : ''}.`} ${total(points).toFixed(1)} NM in total including the IP.`,
       labels: { dir: Object.fromEntries([['a', L, (L + 1) % n, along], ['b', (L + 1) % n, L, along + 180]].map(([k, i, j, b]) => [k, `Longest side, Corner ${i + 1} to ${j + 1} (${mag(b)})`])) },
-      warn: best !== k0 && v.dir !== 'own' ? `The first track starts nearest Corner ${best + 1}. Neither direction along the longest side starts at Corner ${k0 + 1}.` : best !== k0 ? `On this heading the first track starts nearest Corner ${best + 1}, not Corner ${k0 + 1}. To start at Corner ${k0 + 1}, try a heading of ${String(Math.round(mod(v.hdg + 180)) || 360).padStart(3, '0')}.` : '' };
+      warn: !own ? (width - reach > gap / 2 + 0.01 ? 'Part of the area is on the other side of the longest side, so these tracks miss it. Enter your own heading to cover it all.' : '') : best !== k0 ? `On this heading the first track starts nearest Corner ${best + 1}, not Corner ${k0 + 1}. To start at Corner ${k0 + 1}, try a heading of ${String(Math.round(mod(v.hdg + 180)) || 360).padStart(3, '0')}.` : '' };
   }
 };
 
