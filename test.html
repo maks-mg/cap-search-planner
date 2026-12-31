@@ -63,6 +63,8 @@
   #form label { color: var(--muted); font-size: 13px; align-self: end; }
   #form input, #form select { display: block; width: 100%; height: 38px; margin-top: 3px; padding: 0 9px; font: 16px Consolas, ui-monospace, monospace;
     color: var(--text); background: var(--field); border: 1px solid var(--line); border-radius: 5px; }
+  #form textarea { display: block; width: 100%; margin-top: 3px; padding: 7px 9px; font: 16px/1.4 Consolas, ui-monospace, monospace; resize: vertical;
+    color: var(--text); background: var(--field); border: 1px solid var(--line); border-radius: 5px; }
   #form [aria-invalid="true"] { border-color: var(--bad); }
   #form .wide { grid-column: 1 / -1; }
   #form .sub { grid-column: 1 / -1; display: flex; gap: 12px; align-items: center; }
@@ -674,15 +676,23 @@ function terrainNeeded(places, pad) {
     terrainBusy = job;
     if (ground.size > 400) ground.clear();
     withTimeout(Promise.all(keys.map(groundTile)), 25000).catch(e => { console.warn('Terrain failed: ' + e.message); if (terrainBusy === job) terrainFailed = true; })
-      .then(() => { if (terrainBusy !== job) return; terrainBusy = ''; if (current === 'contour') update(); else terrainFailed = false; });
+      .then(() => {
+        if (terrainBusy !== job) return; terrainBusy = '';
+        if (current !== 'contour') { terrainFailed = false; return; }
+        if (corners) return;                               // still picking points; Done draws the path
+        update({ fit: false });
+        if (map && plan && made(entries.contour) && !map.getBounds().contains(plan.points.map(latLng))) fitMap();
+      });
   }
   return { error: 'Loading the terrain for this area…' };
 }
 
 /* ================= Contour =================
-   The first pass goes over the top. Each later pass follows the ground that is one more step lower, so the aircraft can step down
-   and keep the same height above the ground under it. Hill: rings around the summit. Ridge: back and forth on one side. */
-const CELL = 0.02;                                         // NM
+   The first pass goes over the top. Each later pass follows a contour line one step lower, so the aircraft can step down and keep
+   about the same height above the ground under it. Hill: rings around the summit. Ridge: back and forth on one side. Own: any points. */
+const CELL = 0.02, LINE = 20;                              // NM between ground samples, and feet between the lines on a topographic map
+/* The map line closest to one step below the last one. */
+const lineBelow = (from, step) => { const l = Math.round((from - step) / LINE) * LINE; return l < from ? l : l - LINE; };
 /* Squared distance, in cells, from every cell to the nearest marked one. */
 function distances(on, n) {
   const d = new Float64Array(n * n), f = new Float64Array(n), v = new Int32Array(n), z = new Float64Array(n + 1);
@@ -701,119 +711,216 @@ function distances(on, n) {
   return d;
 }
 let hillCache = { key: '' };
-function hillGrid(top, limit) {
-  const key = [top.lat, top.lon, limit].join();
+function hillGrid(top, limit, turn) {
+  const key = [top.lat, top.lon, limit, turn].join();
   if (hillCache.key !== key) {
-    const c = Math.ceil((limit + 0.7) / CELL), n = 2 * c + 1, z = new Float32Array(n * n), f = frame(top);
+    const c = Math.ceil((limit + turn + 0.2) / CELL), n = 2 * c + 1, z = new Float32Array(n * n), f = frame(top);
     for (let j = 0; j < n; j++) for (let i = 0; i < n; i++) { const p = f.from((i - c) * CELL, (j - c) * CELL); z[j * n + i] = groundFt(p.lat, p.lon); }
-    hillCache = { key, c, n, z };
+    hillCache = { key, c, n, z, rings: new Map() };
   }
   return hillCache;
 }
-/* The outline of the ground at or above level that joins the summit, as [x, y] in NM, or null if it runs past the limit.
-   Gaps too narrow to fly into are filled, and the outline is never tighter than a 0.5 NM circle at the summit. */
-function ringAt({ c, n, z }, level, limit) {
-  const on = new Uint8Array(n * n), stack = [], TURN = 0.5 / CELL, far = (limit / CELL) ** 2;
+/* Walks around the edge of a shape on the grid. Returns [x, y] in NM. */
+function outline(shape, n, c) {
+  let s = 0; while (!shape(s)) s++;
+  const D = [[1, 0], [1, -1], [0, -1], [-1, -1], [-1, 0], [-1, 1], [0, 1], [1, 1]], path = [];
+  let x = s % n, y = (s - x) / n, dir = 7, first = null; const x0 = x, y0 = y;
+  for (let guard = 0; guard < n * n; guard++) {
+    let k = 0, d; for (; k < 8; k++) { d = ((dir % 2 ? dir + 6 : dir + 7) + k) % 8; if (shape((y + D[d][1]) * n + x + D[d][0])) break; }
+    if (x === x0 && y === y0 && first === d) break;
+    if (first == null) first = d;
+    path.push([(x - c) * CELL, (y - c) * CELL]); x += D[d][0]; y += D[d][1]; dir = d;
+  }
+  return path;
+}
+/* Averages each point of a closed line with the r points on either side. */
+const smooth = (p, r) => p.map((_, i) => { let a = 0, b = 0; for (let k = -r; k <= r; k++) { const w = p[mod(i + k, p.length)]; a += w[0]; b += w[1]; } return [a / (2 * r + 1), b / (2 * r + 1)]; });
+/* The contour line at level around the summit, and the path to fly along it: the same line, but with
+   gaps and tips that are too narrow for the turn radius rounded off. A tip with ground above top is gone around instead of cut off. Returns 'far' if it runs past the limit and 'small' if it is too tight to fly around. */
+function ringAt(grid, level, limit, turn, top, inner) {
+  const id = [level, top, inner?.id].join('/'), { c, n, z, rings } = grid; if (rings.has(id)) return rings.get(id);
+  let ring = null;
+  for (let h = Math.ceil(1 / CELL); !ring; h *= 2) {       // try on a small part of the grid first, which is much faster
+    if (h >= c) { ring = ringOn(grid, level, limit, turn, top, inner); break; }
+    const m = 2 * h + 1, part = new Float32Array(m * m); for (let j = 0; j < m; j++) part.set(z.subarray((c - h + j) * n + c - h, (c - h + j) * n + c + h + 1), j * m);
+    ring = ringOn({ c: h, n: m, z: part }, level, limit, turn, top, inner, h - Math.ceil(2.2 * turn / CELL) - 3);
+  }
+  if (ring.path) ring.id = id;
+  rings.set(id, ring); return ring;
+}
+/* Returns null if the shape comes closer to the edge of this part of the grid than room allows. */
+function ringOn({ c, n, z }, level, limit, turn, top, inner, room = Infinity) {
+  if (inner && inner.c > c) return null;
+  const on = new Uint8Array(n * n), stack = [], TURN = turn / CELL, far = (limit / CELL) ** 2;
   const add = i => { if (!on[i]) { on[i] = 1; stack.push(i); } };
-  for (let j = 0; j < n; j++) for (let i = 0; i < n; i++) if ((i - c) ** 2 + (j - c) ** 2 <= TURN ** 2) add(j * n + i);
+  let line = null; add(c * n + c);
   for (let round = 0; ; round++) {
     while (stack.length) {
       const i = stack.pop(), x = i % n, y = (i - x) / n;
-      if ((x - c) ** 2 + (y - c) ** 2 >= far) return null;
+      if ((x - c) ** 2 + (y - c) ** 2 >= far) return 'far';
+      if (Math.abs(x - c) > room || Math.abs(y - c) > room) return null;
       for (const k of [i - 1, i + 1, i - n, i + n]) if (z[k] >= level) add(k);
     }
-    const wide = distances(on, n).map(d => d > TURN ** 2 ? 1 : 0), out = distances(wide, n), edge = (TURN - 1.5) ** 2;
-    const shape = i => out[i] > edge;
+    if (!line) {
+      if (distances(on.map(x => 1 - x), n).reduce((a, b) => Math.max(a, b), 0) < (0.8 * TURN) ** 2) return 'small';
+      line = outline(i => on[i], n, c);
+    }
+    const wide = distances(on, n).map(d => d > TURN ** 2 ? 1 : 0), out = distances(wide, n), shape = i => out[i] > TURN ** 2;
     let more = false;                                      // high ground that the filling ran into belongs inside as well
     if (round < 8) for (let i = 0; i < n * n; i++) if (shape(i) && !on[i] && z[i] >= level) { add(i); more = true; }
     if (more) continue;
-    let s = 0; while (!shape(s)) s++;
-    const D = [[1, 0], [1, -1], [0, -1], [-1, -1], [-1, 0], [-1, 1], [0, 1], [1, 1]], path = [];
-    let x = s % n, y = (s - x) / n, dir = 7; const x0 = x, y0 = y; let first = null;
-    for (let guard = 0; guard < n * n; guard++) {
-      let k = 0, d; for (; k < 8; k++) { d = ((dir % 2 ? dir + 6 : dir + 7) + k) % 8; if (shape((y + D[d][1]) * n + x + D[d][0])) break; }
-      if (x === x0 && y === y0 && first === d) break;
-      if (first == null) first = d;
-      path.push([(x - c) * CELL, (y - c) * CELL]); x += D[d][0]; y += D[d][1]; dir = d;
+    const past = (on, r) => { const d = distances(on, n); return d.map(x => x > r ? 1 : 0); }, T2 = TURN ** 2;      // cells farther than the turn radius from the marked ones
+    const full = out.map(d => d > T2 ? 1 : 0), core = past(past(full.map(x => 1 - x), T2), T2).map(x => 1 - x);      // full without its narrow tips
+    // Go around the high part of each tip with the smallest swing that a circle of the turn radius allows.
+    let tip = full.map((x, i) => x && !core[i] && (z[i] > top || i === c * n + c) ? 1 : 0); const kept = core.slice(), gap = distances(full, n);
+    for (const wider of [0.1, 0.2, 0.35, 0.5, 0.7, 1.02]) {
+      if (!tip.includes(1)) break;
+      const mid = past(gap.map(d => d > (wider * TURN) ** 2 ? 1 : 0), T2), reach = distances(mid, n), got = tip.map((x, i) => x && reach[i] <= T2 ? 1 : 0);
+      if (!got.includes(1)) continue;
+      const by = distances(got, n), add = distances(mid.map((x, i) => x && by[i] <= T2 ? 1 : 0), n);
+      add.forEach((d, i) => { if (d <= T2) kept[i] = 1; }); tip = tip.map((x, i) => x && !kept[i] ? 1 : 0);
     }
-    let p = path; const m = p.length;
-    for (let pass = 0; pass < 2; pass++) p = p.map((_, i) => { let a = 0, b = 0; for (let k = -5; k <= 5; k++) { const w = p[mod(i + k, m)]; a += w[0]; b += w[1]; } return [a / 11, b / 11]; });
-    return p;
+    if (inner) for (let j = 0, m = 2 * inner.c + 1; j < m; j++) for (let i = 0; i < m; i++) if (inner.flown[j * m + i]) kept[(j + c - inner.c) * n + i + c - inner.c] = 1;      // never inside the pass before
+    const flown = past(past(kept, T2), T2);
+    const p = outline(i => flown[i], n, c);
+    return { path: smooth(smooth(p, 4), 4), line: smooth(smooth(line, 2), 2), flown, c };
   }
 }
-/* Goes once around the outline from the bearing given, with a point about every gap NM. */
-function goRound(ring, brg, left, gap) {
-  const area = ring.reduce((s, p, i) => { const q = ring[(i + 1) % ring.length]; return s + p[0] * q[1] - q[0] * p[1]; }, 0);
-  let p = area > 0 === left ? ring : [...ring].reverse();
-  const off = w => Math.abs(mod(deg(Math.atan2(w[0], w[1])) - brg + 180) - 180), size = w => Math.hypot(...w);
-  let s = 0; p.forEach((w, i) => { const a = off(w) < 3, b = off(p[s]) < 3; if (a && b ? size(w) > size(p[s]) : off(w) < off(p[s]) && !b) s = i; });
-  p = [...p.slice(s), ...p.slice(0, s + 1)];
+/* Points about every gap NM along a line, including both ends. */
+function spaced(p, gap, least) {
   const at = [0]; for (let i = 1; i < p.length; i++) at.push(at[i - 1] + Math.hypot(p[i][0] - p[i - 1][0], p[i][1] - p[i - 1][1]));
-  const len = at[at.length - 1], n = Math.max(8, Math.round(len / gap)), out = [];
-  for (let k = 0, i = 0; k < n; k++) {
-    const d = len * k / n; while (at[i + 1] < d) i++;
+  const len = at[at.length - 1], n = Math.max(least, Math.round(len / gap)), out = [];
+  for (let k = 0, i = 0; k <= n; k++) {
+    const d = len * k / n; while (i < p.length - 2 && at[i + 1] < d) i++;
     const t = (d - at[i]) / (at[i + 1] - at[i] || 1); out.push([p[i][0] + (p[i + 1][0] - p[i][0]) * t, p[i][1] + (p[i + 1][1] - p[i][1]) * t]);
   }
   return out;
 }
+/* Goes once around the outline from the bearing given, with a point about every gap NM. */
+function goRound(ring, brg, left, gap) {
+  const area = ring.reduce((s, p, i) => { const q = ring[(i + 1) % ring.length]; return s + p[0] * q[1] - q[0] * p[1]; }, 0);
+  const p = area > 0 === left ? ring : [...ring].reverse();
+  const off = w => Math.abs(mod(deg(Math.atan2(w[0], w[1])) - brg + 180) - 180), size = w => Math.hypot(...w);
+  let s = 0; p.forEach((w, i) => { const a = off(w) < 3, b = off(p[s]) < 3; if (a && b ? size(w) > size(p[s]) : off(w) < off(p[s]) && !b) s = i; });
+  return spaced([...p.slice(s), ...p.slice(0, s + 1)], gap, 8).slice(0, -1);
+}
 /* Straight legs between points can cut across a spur. Moves the ends of such legs outward, 0.02 NM at a time, until the ground
-   under every leg is no more than 20 ft above the contour. count is the number of points and at(i) is where point i is now. */
-function easeOut(count, closed, at, push, level) {
+   under every leg is no higher than top. If a small move does not clear it, the high ground is another hill: put the points back and
+   leave it to the clearance warning. list holds the points and at(i) is where point i is now. */
+function easeOut(list, closed, at, push, top) {
+  const count = list.length, was = [...list];
   for (let round = 0; round < 40; round++) {
     const hit = new Set();
     for (let i = 0; i < count - (closed ? 0 : 1); i++) {
-      const k = (i + 1) % count, p = at(i), q = at(k), n = Math.max(1, Math.ceil(distance(p, q) / CELL));
-      for (let s = 0; s <= n; s++) if (groundFt(p.lat + (q.lat - p.lat) * s / n, p.lon + (near(q.lon, p.lon) - p.lon) * s / n) > level + 20) { hit.add(i).add(k); break; }
+      const k = (i + 1) % count;
+      if (highest(at(i), at(k)) > top) hit.add(i).add(k);
     }
     if (!hit.size) return;
     hit.forEach(push);
   }
+  list.splice(0, count, ...was);
 }
+/* Places along the leg from p to q, close enough together to catch every rise. */
+function* along(p, q) {
+  const n = Math.max(1, Math.ceil(distance(p, q) / CELL));
+  for (let i = 0; i <= n; i++) yield { i, lat: p.lat + (q.lat - p.lat) * i / n, lon: p.lon + (near(q.lon, p.lon) - p.lon) * i / n };
+}
+const highest = (p, q) => { let z = -Infinity; for (const w of along(p, q)) { const g = groundFt(w.lat, w.lon); if (!(g <= z)) z = g; } return z; };      // NaN where there is no data
 /* Compares every flown leg with the ground under it, and with the ground up to 0.25 NM to each side. alt belongs to the leg leaving a point. */
 function clearanceOf(points) {
   let low = { ft: Infinity }, side = { ft: Infinity };
   points.forEach(p => {
     if (p.next == null) return;
-    const q = points[p.next], n = Math.max(1, Math.ceil(distance(p, q) / CELL)), b = bearing(p, q);
-    for (let i = 0; i <= n; i++) {
-      const lat = p.lat + (q.lat - p.lat) * i / n, lon = p.lon + (near(q.lon, p.lon) - p.lon) * i / n, ft = p.alt - groundFt(lat, lon);
+    const q = points[p.next], b = bearing(p, q);
+    for (const { i, lat, lon } of along(p, q)) {
+      const ft = p.alt - groundFt(lat, lon);
       if (!(ft >= low.ft)) low = { ft, name: p.name };
       if (i % 3 === 0) for (const d of [-0.25, -0.125, 0.125, 0.25]) { const w = project(lat, lon, mod(b + (d < 0 ? -90 : 90)), Math.abs(d)), e = p.alt - groundFt(w.lat, w.lon); if (!(e >= side.ft)) side = { ft: e, name: p.name }; }
     }
   });
   return { low, side };
 }
-const hill = e => e.kind !== 'ridge', ridge = e => e.kind === 'ridge';
+const hill = e => e.kind === 'hill', ridge = e => e.kind === 'ridge', ownPoints = e => e.kind === 'own', made = e => e.kind !== 'own';
 const only = (list, when) => list.map(f => ({ ...f, when }));
+const MAX_OWN = 500;
+/* One point per line, latitude then longitude, in any form the other boxes take. */
+const pointLine = ({ lat, lon }) => `${formatCoord(lat, true)}, ${formatCoord(lon, false)}`;
+function readPoints(text) {
+  const lines = text.split('\n').filter(l => l.trim()), list = [];
+  if (lines.length > MAX_OWN) return { list, err: `Use up to ${MAX_OWN} points.` };
+  for (const [i, l] of lines.entries()) {
+    const m = l.match(/^(.*?[NS])[\s,/]*(\S.*[EW])\s*$/i) || l.match(/^\s*([+-]?[\d.]+)[\s,/]+([+-]?[\d.]+)\s*$/);
+    const a = m && parseCoord(m[1], true), b = m && parseCoord(m[2], false);
+    if (!m || a.err || b.err) return { list, err: `Line ${i + 1}: ${!m ? 'enter a latitude, a comma and a longitude, such as 42 51.67N, 72 06.50W.' : a.err || b.err}` };
+    list.push({ lat: a.v, lon: b.v });
+  }
+  return { list };
+}
+/* Points dragged on the map are kept by name, and apply until the search itself is changed. */
+const readMoves = text => new Map(text.split(';').map(s => s.split(' ')).filter(m => m.length === 3 && Math.abs(m[1]) <= 85 && Math.abs(m[2]) <= 180).map(([k, a, b]) => [k, { lat: +a, lon: +b }]));
+function movePoint(i, ll) {
+  const e = entries.contour, w = ll.wrap(), p = { lat: w.lat, lon: w.lng };
+  if (ownPoints(e)) { const l = e.pts.split('\n').filter(x => x.trim()); l[i] = pointLine(p); e.pts = $('f-pts').value = l.join('\n'); }
+  else { const m = readMoves(e.moves); m.set(plan.points[i].name, p); e.moves = $('f-moves').value = [...m].map(([k, q]) => `${k} ${q.lat.toFixed(6)} ${q.lon.toFixed(6)}`).join(';'); }
+  say(''); update({ fit: false });
+}
 SEARCHES.contour = {
   slow: true, tab: 'Contour', title: 'Contour Search',
   routeNote: 'The route has no altitudes in it. Each point\'s description gives the altitude to fly.',
   fields: [
-    { ...pick('kind', 'Search', 'hill', { hill: 'Around a hill or mountain', ridge: 'One side of a ridge' }), wide: true },
+    { ...pick('kind', 'Search', 'hill', { hill: 'Around a hill or mountain', ridge: 'One side of a ridge', own: 'My own points, picked on the map' }), wide: true },
     ...only(place('c', 'Summit', '42 51.67N', '72 06.50W'), hill),
     ...only(place('a', 'Ridge Start', '40 58.50N', '75 06.20W'), ridge), ...only(place('b', 'Ridge End', '41 02.60N', '74 58.60W'), ridge),
+    { type: 'all', when: ownPoints },
+    { k: 'pts', type: 'list', label: 'Points in flying order, one per line. Edit or delete lines here, or drag points on the map.', def: '', long: 16000, wide: true, when: ownPoints },
+    { k: 'moves', type: 'hidden', def: '', long: 40000 },
     ...only([num('hdg', 'Entry heading, degrees', 90, 0, 360), pick('ref', 'Heading reference', 'T', { M: 'Magnetic', T: 'True' }),
       { ...pick('dir', 'Side to keep the hill on', 'L', { L: 'Left', R: 'Right' }), wide: true }], hill),
-    { ...pick('side', 'Side to search, facing the ridge end', 'L', { L: 'Left', R: 'Right' }), wide: true, when: ridge },
+    { ...pick('side', 'Side to search, facing the ridge end', 'L', { L: 'Left', R: 'Right' }), ex: 'R', wide: true, when: ridge },
     ...variation,
-    num('passes', 'Number of passes below the top (1 to 10)', 3, 1, 10, { int: true }), pick('step', 'Step down each pass', '250', { 250: '250 ft', 500: '500 ft' }),
-    num('agl', 'Height above the ground, ft', 1000, 500, 5000), num('gap', 'Point spacing, NM', 0.25, 0.1, 1),
-    { ...num('limit', 'Farthest distance from summit, NM', 3, 1, 6), wide: true, when: hill }
+    ...only([num('passes', 'Number of passes below the top (1 to 20)', 4, 1, 20, { int: true }),
+      pick('step', 'Contour interval, step down each pass', '100', { 100: '100 ft', 200: '200 ft', 250: '250 ft', 300: '300 ft', 400: '400 ft', 500: '500 ft' })], made),
+    num('agl', 'Height above the ground, ft', 1000, 500, 5000), { ...num('gap', 'Point spacing, NM', 0.2, 0.1, 1), when: made },
+    { ...num('turn', 'Tightest turn radius, NM', 0.25, 0.1, 1), when: made },
+    { ...num('limit', 'Farthest distance from summit, NM', 3, 1, 6), when: hill },
+    { type: 'reset' }
   ],
-  compute(v) { return v.kind === 'ridge' ? ridgeSearch(v) : hillSearch(v); }
+  edited(e, k) { if (!['agl', 'passes', 'tag', 'pts'].includes(k) && !(/^mv/.test(k) && !(hill(e) && e.ref === 'M'))) e.moves = ''; },
+  compute(v) { return v.kind === 'own' ? ownSearch(v) : v.kind === 'ridge' ? ridgeSearch(v) : hillSearch(v); }
 };
-/* Ends both kinds of contour search: altitudes, clearance and wording. */
-function contourPlan(v, pts, f, levels, intro, more, handles) {
-  const alts = levels.map(l => Math.ceil((l + v.agl) / 10) * 10), points = chain(pts.map(({ xy, pass, ...p }) => ({ ...p, ...f.from(...xy), alt: alts[pass], desc: `${p.desc}, ${feet(alts[pass])} ft MSL` })));
-  const { low, side } = clearanceOf(points), warn = [...more];
+/* How far the lettered points of each pass, and the legs between them, are from the contour line they follow. */
+function offLine(points, f, lines) {
+  let sum = 0, n = 0, most = 0;
+  points.forEach(p => {
+    const q = points[p.next]; if (!p.along || q?.along !== p.along) return;
+    const [a, b] = [f.to(p), f.to(q)], m = Math.max(1, Math.ceil(Math.hypot(b[0] - a[0], b[1] - a[1]) / 0.05));
+    for (let i = 0; i < m; i++) {
+      const x = a[0] + (b[0] - a[0]) * i / m, y = a[1] + (b[1] - a[1]) * i / m;
+      let d = Infinity; for (const l of lines[p.along - 1]) d = Math.min(d, (l[0] - x) ** 2 + (l[1] - y) ** 2);
+      d = Math.sqrt(d); sum += d; n++; most = Math.max(most, d);
+    }
+  });
+  return { mean: sum / n, most };
+}
+/* Ends both kinds of contour search: moved points, altitudes, clearance and wording. lines holds the contour followed on each pass. */
+function contourPlan(v, pts, f, levels, lines, intro, more, handles) {
+  const moves = readMoves(v.moves); let moved = 0;
+  const alts = levels.map(l => Math.ceil((l + v.agl) / 10) * 10), points = chain(pts.map(({ xy, pass, ...p }) => {
+    const m = !p.fixed && moves.get(p.name); if (m) moved++;
+    return { ...p, ...(m || f.from(...xy)), alt: alts[pass], desc: `${p.desc}${m ? ' (moved by hand)' : ''}, ${feet(alts[pass])} ft MSL` };
+  }));
+  const { low, side } = clearanceOf(points), off = offLine(points, f, lines), warn = [...more];
   if (!Number.isFinite(low.ft)) warn.push('Part of the path has no terrain data, so its clearance is not checked.');
-  else if (low.ft < v.agl * 0.9) warn.push(`The path comes within ${feet(Math.max(0, low.ft))} ft of the ground near ${low.name}, less than the ${feet(v.agl)} ft you asked for. ${v.kind === 'ridge' ? 'Move the ridge ends, or fly higher.' : 'Try another heading over the top, or fly higher.'}`);
+  else if (low.ft < v.agl * 0.9 - 1) warn.push(`The path comes within ${feet(Math.max(0, low.ft))} ft of the ground near ${low.name}, less than the ${feet(v.agl)} ft you asked for. ${moved ? 'Move that point away from the high ground' : v.kind === 'ridge' ? 'Move the ridge ends' : 'Try another heading over the top'}, or fly higher.`);
   if (side.ft < 0) warn.push(`Within 0.25 NM of the path, the ground rises above your altitude near ${side.name}.`);
-  return { points, variation: magVar(v), handles, warn: warn.join(' '),
-    summary: `${intro} Fly the top at ${feet(alts[0])} ft MSL, then ${alts.slice(1).map(feet).join(', ')} ft. ${total(points).toFixed(1)} NM and ${points.length} points in total.`
+  return { points, variation: magVar(v), handles, warn: warn.join(' '), drag: true, moved,
+    contours: lines.map(l => { const out = [[]]; l.forEach((p, i) => { if (i && Math.hypot(p[0] - l[i - 1][0], p[1] - l[i - 1][1]) > 0.1) out.push([]); out[out.length - 1].push(f.from(...p)); }); return out; }).flat(),
+    summary: `${intro} The thin orange lines are the contours. The path is ${off.mean.toFixed(2)} NM from its contour on average and ${off.most.toFixed(2)} NM at most. Fly the top at ${feet(alts[0])} ft MSL, then ${alts.slice(1).map(feet).join(', ')} ft. ${total(points).toFixed(1)} NM and ${points.length} points in total.`
       + (Number.isFinite(low.ft) ? ` The least height above the ground along the path is ${feet(low.ft)} ft, near ${low.name}.` : '') + ' The terrain data does not show trees, towers or wires.' };
 }
-const LETTERS = 'ABCDEFGHJK';                              // one per pass
+const LETTERS = 'ABCDEFGHJKLMNPQRSUVW';                    // one per pass. No I or O, which look like numbers, and no T, which is for turns
+const listed = a => a.length < 2 ? a.join() : a.slice(0, -1).join(', ') + ' and ' + a[a.length - 1];
+const skippedNote = (skipped, why, level) => skipped.length ? [`The ${listed(skipped.map(feet))} ft ${skipped.length === 1 ? 'contour is' : 'contours are'} ${why}, so pass 1 follows the ${feet(level)} ft contour.`] : [];
 function hillSearch(v) {
   const place0 = { lat: v.cLat, lon: v.cLon }, wait = terrainNeeded([place0], v.limit + 3.5); if (wait) return wait;
   // Move from the place entered to the highest ground close to it.
@@ -823,20 +930,28 @@ function hillSearch(v) {
     for (let r = 0.01; r <= 0.3; r += 0.01) for (let b = 0; b < 360; b += 6) { const p = project(top.lat, top.lon, b, r), z = groundFt(p.lat, p.lon); if (z > z0 + 0.1 && distance(place0, p) <= 1) { best = p; z0 = z; } }
     if (!best) break; top = best;
   }
-  const h = mod(v.ref === 'M' ? v.hdg + magVar(v) : v.hdg), left = v.dir === 'L', away = left ? 1 : -1, f = frame(top), grid = hillGrid(top, v.limit), more = [], rings = [];
-  for (let k = 1; k <= v.passes; k++) {
-    const ring = z0 - k * v.step > 0 && ringAt(grid, z0 - k * v.step, v.limit);
-    if (!ring) { more.push(z0 - k * v.step > 0 ? `The ${feet(z0 - k * v.step)} ft contour runs more than ${v.limit} NM from the summit, so the search stops after ${k - 1} of ${v.passes} passes.` : `The ground is not high enough for ${v.passes} passes.`); break; }
-    const r = goRound(ring, h, left, v.gap);
-    easeOut(r.length, true, i => f.from(...r[i]), i => { const l = Math.hypot(...r[i]), w = (l + CELL) / l; r[i] = [r[i][0] * w, r[i][1] * w]; }, z0 - k * v.step);
-    rings.push(r);
+  const h = mod(v.ref === 'M' ? v.hdg + magVar(v) : v.hdg), left = v.dir === 'L', away = left ? 1 : -1, f = frame(top), grid = hillGrid(top, v.limit, v.turn);
+  let inner = null; const spare = Math.min(80, v.agl * 0.08), rings = [], levels = [z0], lines = [], skipped = []; let more = [];
+  for (let level = lineBelow(z0, v.step); rings.length < v.passes; level = lineBelow(level, v.step)) {
+    const ring = level > 0 ? ringAt(grid, level, v.limit, v.turn, level + spare, inner) : null;
+    if (ring === 'small') { skipped.push(level); continue; }
+    if (!ring || ring === 'far') {
+      more = [ring ? `The ${feet(level)} ft contour runs more than ${v.limit} NM from the summit, so the search stops after ${rings.length} of ${v.passes} passes.` : `The ground is not high enough for ${v.passes} passes.`]; break;
+    }
+    inner = ring; const r = goRound(ring.path, h, left, v.gap);
+    easeOut(r, true, i => f.from(...r[i]), i => {      // straight out from the path
+      const a = r[mod(i - 1, r.length)], b = r[(i + 1) % r.length], l = Math.hypot(b[0] - a[0], b[1] - a[1]) || 1;
+      r[i] = [r[i][0] + (b[1] - a[1]) / l * away * CELL, r[i][1] - (b[0] - a[0]) / l * away * CELL];
+    }, level + spare);
+    rings.push(r); levels.push(level); lines.push(ring.line);
   }
-  if (!rings.length) return { error: `${more[0]} Use a larger distance, a smaller step or a more definite summit.` };
+  if (!rings.length) return { error: `${more[0]} Use a larger distance, a smaller interval, a tighter turn radius or a more definite summit.` };
+  more.unshift(...skippedNote(skipped, `too tight for a ${v.turn} NM turn radius`, levels[1]));
   const u = [Math.sin(rad(h)), Math.cos(rad(h))], go = (p, d, w) => [p[0] + d[0] * w, p[1] + d[1] * w], right = d => [d[1] * away, -d[0] * away];   // right() is away from the hill
   const heading = r => { const a = r[r.length - 1], b = r[1], l = Math.hypot(b[0] - a[0], b[1] - a[1]); return [(b[0] - a[0]) / l, (b[1] - a[1]) / l]; };
   const near0 = Math.max(...rings[0].filter(p => p[0] * u[0] + p[1] * u[1] < 0).map(p => { const a = p[0] * u[0] + p[1] * u[1], t = Math.abs(p[0] * u[1] - p[1] * u[0]); return t < v.gap ? -a : 0; }), 0.5);
   const pts = [{ name: 'IP', pass: 0, xy: go([0, 0], u, -near0 - 1), desc: 'Initial Point: 1 NM before the pass over the top' }, { name: 'CSP', pass: 0, xy: go([0, 0], u, -near0), desc: 'Commence Search Point: begin the pass over the top' },
-    { name: 'TOP', pass: 0, xy: [0, 0], desc: `Highest ground, ${feet(z0)} ft` }];
+    { name: 'TOP', pass: 0, xy: [0, 0], fixed: true, desc: `Highest ground, ${feet(z0)} ft` }];
   const way = left ? 'right' : 'left';
   rings.forEach((r, i) => {
     const k = i + 1, s = r[0], t = heading(r), say = `Turn ${k}: turn ${way}, away from the hill, and descend`;
@@ -846,11 +961,11 @@ function hillSearch(v) {
       const p = rings[i - 1][0], w = heading(rings[i - 1]), o = right(w), out = Math.max(0, (s[0] - p[0]) * o[0] + (s[1] - p[1]) * o[1]), a = go(p, w, 1), d = go(s, t, -1);
       [a, go(a, o, out + 1), go(d, right(t), 1), d].forEach((xy, j) => pts.push({ name: `TP${k}${'ABCD'[j]}`, pass: k, xy, desc: say }));
     }
-    r.forEach((xy, j) => pts.push({ name: LETTERS[i] + (j + 1), pass: k, xy, desc: `Pass ${k} of ${rings.length} along the ${feet(z0 - k * v.step)} ft contour` }));
+    r.forEach((xy, j) => pts.push({ name: LETTERS[i] + (j + 1), pass: k, along: k, xy, desc: `Pass ${k} of ${rings.length} along the ${feet(levels[k])} ft contour` }));
     if (k === rings.length) pts.push({ name: 'ESP', pass: k, xy: go(s, t, 0.1), desc: 'Exit Search Point: end of pattern' });
   });
-  const levels = Array.from({ length: rings.length + 1 }, (_, k) => z0 - k * v.step), moved = distance(place0, top);
-  return contourPlan(v, pts, f, levels, `The highest ground is ${feet(z0)} ft${moved > 0.03 ? `, ${moved.toFixed(2)} NM from the place you entered` : ''}. ${rings.length} ${rings.length === 1 ? 'pass' : 'passes'} around it, ${v.step} ft apart.${rings.some(r => r.some(p => Math.hypot(...p) < 0.54)) ? ' Where a contour is too close to the summit to fly, the pass is widened to 0.5 NM from it.' : ''}`, more, [{ pos: 'c', label: 'Summit' }]);
+  const moved = distance(place0, top);
+  return contourPlan(v, pts, f, levels, lines, `The highest ground is ${feet(z0)} ft${moved > 0.03 ? `, ${moved.toFixed(2)} NM from the place you entered` : ''}. ${rings.length} ${rings.length === 1 ? 'pass' : 'passes'} around it, on the ${listed(levels.slice(1).map(feet))} ft ${rings.length === 1 ? 'contour' : 'contours'}.`, more, [{ pos: 'c', label: 'Summit' }]);
 }
 function ridgeSearch(v) {
   const a = { lat: v.aLat, lon: v.aLon }, b = { lat: v.bLat, lon: v.bLon }, len = distance(a, b), WIDE = 3;
@@ -860,29 +975,64 @@ function ridgeSearch(v) {
   const crs = bearing(a, b), f0 = frame(a), s = v.side === 'L' ? -1 : 1, u = [Math.sin(rad(crs)), Math.cos(rad(crs))], o = [u[1] * s, -u[0] * s];
   const xy = (t, w) => [u[0] * t + o[0] * w, u[1] * t + o[1] * w], z = (t, w) => { const p = f0.from(...xy(t, w)); return groundFt(p.lat, p.lon); };
   let z0 = 0; for (let t = 0; t <= len; t += CELL) for (let w = -0.25; w <= 0.2501; w += 0.05) z0 = Math.max(z0, z(t, w));
-  const n = Math.max(3, Math.round(len / v.gap)), along = Array.from({ length: n + 1 }, (_, i) => len * i / n), more = [], rows = [along.map(() => 0)];
-  const lines = along.map(t => Array.from({ length: Math.round((WIDE + 0.2) / CELL) }, (_, i) => Math.max(z(t, i * CELL), z(Math.max(0, t - len / n / 2), i * CELL), z(Math.min(len, t + len / n / 2), i * CELL))));
-  for (let k = 1; k <= v.passes; k++) {
-    const level = z0 - k * v.step, clear = Math.round(0.15 / CELL);
-    const raw = lines.map(line => { for (let i = 0, run = 0; i < line.length; i++) { run = line[i] < level ? run + 1 : 0; if (run > clear) return (i - clear + 1) * CELL; } return null; });
-    if (level <= 0 || raw.some(w => w == null || w > WIDE)) { more.push(`The ground does not drop to ${feet(level)} ft within ${WIDE} NM along the whole ridge, so the search stops after ${k - 1} of ${v.passes} passes.`); break; }
-    // Swing out early for a spur instead of turning sharply at it. This only ever moves the track away from the ridge.
-    const row = raw.map((_, i) => Math.max(...raw.map((w, j) => w - Math.abs(i - j) * len / n * 0.6), rows[k - 1][i]));
-    easeOut(row.length, false, i => f0.from(...xy(along[i], row[i])), i => { row[i] += CELL; }, level);
-    rows.push(row);
+  const spare = Math.min(80, v.agl * 0.08), m = Math.round(len / CELL), at = i => len * i / m, clear = Math.round(0.15 / CELL), circle = r => Array.from({ length: Math.floor(r / CELL + 1e-6) + 1 }, (_, i) => Math.sqrt(Math.max(0, r * r - (i * CELL) ** 2))), arc = circle(v.turn);
+  const across = Array.from({ length: m + 1 }, (_, i) => Array.from({ length: Math.round((WIDE + 0.2) / CELL) }, (_, j) => z(at(i), j * CELL)));
+  const roll = (w, sign, arc1 = arc) => w.map((_, i) => { let x = -Infinity; for (let j = 1 - arc1.length; j < arc1.length; j++) if (w[i + j] != null) x = Math.max(x, sign * w[i + j] + arc1[Math.abs(j)]); return sign * x; });
+  const rows = [[[0, 0], [len, 0]]], levels = [z0], lines = [], skipped = []; let more = [], last = across.map(() => 0);
+  for (let level = lineBelow(z0, v.step); rows.length <= v.passes; level = lineBelow(level, v.step)) {
+    const raw = across.map(line => { for (let i = 0, run = 0; i < line.length; i++) { run = line[i] < level ? run + 1 : 0; if (run > clear) return (i - clear) * CELL; } return null; });
+    if (level <= 0 || raw.some(w => w == null || w > WIDE)) { more = [`The ground does not drop to ${feet(level)} ft within ${WIDE} NM along the whole ridge, so the search stops after ${rows.length - 1} of ${v.passes} passes.`]; break; }
+    if (rows.length === 1 && [...raw].sort((x, y) => x - y)[m >> 1] < 0.1) { skipped.push(level); continue; }
+    // Fill gaps too narrow for the turn radius: roll a circle of that size along the outside of the contour.
+    const full = roll(roll(raw, 1), -1), core = roll(roll(full, -1), 1), high = full.map((x, i) => {      // the highest-ground part of each narrow tip, which is gone around
+      for (let j = Math.floor(x / CELL); j * CELL > core[i]; j--) if (across[i][j] > level + spare) return j * CELL; return null; });
+    const kept = core.map((x, i) => Math.max(x, last[i]));
+    for (const wider of [0.1, 0.2, 0.35, 0.5, 0.7, 1.02]) {                       // around each one with the smallest swing that a circle of the turn radius allows
+      if (!high.some((h, i) => h > kept[i])) break;
+      const mid = roll(roll(full, 1, circle(wider * v.turn)), -1), use = mid.map((x, i) => { for (let j = 1 - arc.length; j < arc.length; j++) if (high[i + j] > kept[i + j] && x + arc[Math.abs(j)] >= high[i + j]) return true; return false; });
+      mid.forEach((x, i) => { if (use[i]) for (let j = 1 - arc.length; j < arc.length; j++) if (kept[i + j] != null) kept[i + j] = Math.max(kept[i + j], x + arc[Math.abs(j)]); });
+    }
+    // Never cut in or out at more than 31 degrees to the ridge. This only moves the path away from the high ground.
+    for (let i = 1; i <= m; i++) kept[i] = Math.max(kept[i], kept[i - 1] - 0.6 * len / m);
+    for (let i = m; i--;) kept[i] = Math.max(kept[i], kept[i + 1] - 0.6 * len / m);
+    const w = roll(roll(kept, 1), -1);
+    let fine = spaced(w.map((x, i) => [at(i), x]), CELL, 3);
+    for (let pass = 0; pass < 2; pass++) fine = fine.map((_, i) => { const r = Math.min(4, i, fine.length - 1 - i); let x = 0, y = 0; for (let j = -r; j <= r; j++) { x += fine[i + j][0]; y += fine[i + j][1]; } return [x / (2 * r + 1), y / (2 * r + 1)]; });
+    const row = spaced(fine, v.gap, 3);
+    easeOut(row, false, i => f0.from(...xy(...row[i])), i => { row[i] = [row[i][0], row[i][1] + CELL]; }, level + spare);
+    // Spread any push over the points beside it, and keep the next pass outside this one.
+    for (let i = 1; i < row.length; i++) row[i][1] = Math.max(row[i][1], row[i - 1][1] - 0.6 * (row[i][0] - row[i - 1][0]));
+    for (let i = row.length - 1; i--;) row[i][1] = Math.max(row[i][1], row[i + 1][1] - 0.6 * (row[i + 1][0] - row[i][0]));
+    last = w.map((_, i) => { let k = 1; while (k < row.length - 1 && row[k][0] < at(i)) k++; const [a, b] = [row[k - 1], row[k]]; return a[1] + (b[1] - a[1]) * (at(i) - a[0]) / (b[0] - a[0] || 1); });
+    rows.push(row); levels.push(level); lines.push(raw.map((x, i) => xy(at(i), x)));
   }
-  if (rows.length === 1) return { error: `${more[0]} Choose the other side, a smaller step or a shorter ridge.` };
-  const pts = [{ name: 'IP', pass: 0, xy: xy(-1, 0), desc: 'Initial Point: 1 NM before the ridge start' }, { name: 'CSP', pass: 0, xy: xy(0, 0), desc: 'Commence Search Point: begin the pass over the ridge top' },
-    { name: 'TOP', pass: 0, xy: xy(len, 0), desc: 'End of the pass over the ridge top' }];
+  if (rows.length === 1) return { error: `${more[0]} Choose the other side, a smaller interval or a shorter ridge.` };
+  more.unshift(...skippedNote(skipped, 'on the ridge top for most of its length', levels[1]));
+  const pts = [{ name: 'IP', pass: 0, xy: xy(-1, 0), desc: 'Initial Point: 1 NM before the ridge start' }, { name: 'CSP', pass: 0, fixed: true, xy: xy(0, 0), desc: 'Commence Search Point: begin the pass over the ridge top' },
+    { name: 'TOP', pass: 0, fixed: true, xy: xy(len, 0), desc: 'End of the pass over the ridge top' }];
   for (let k = 1; k < rows.length; k++) {
-    const atEnd = k % 2 === 1, e = atEnd ? len : 0, d = atEnd ? 1 : -1, i = atEnd ? n : 0, out = Math.max(rows[k - 1][i], rows[k][i]) + 1, say = `Teardrop turn ${k}: away from the ridge, reverse course and descend`;
-    [[e + d * 0.75, out], [e + d * 1.5, out], [e + d * 1.5, rows[k][i]]].forEach((p, j) => pts.push({ name: `TP${k}${'ABC'[j]}`, pass: k, xy: xy(...p), desc: say }));
-    const order = along.map((t, j) => [t, rows[k][j]]); if (atEnd) order.reverse();
-    order.forEach((p, j) => pts.push({ name: LETTERS[k - 1] + (j + 1), pass: k, xy: xy(...p), desc: `Pass ${k} of ${rows.length - 1} along the ${feet(z0 - k * v.step)} ft contour${k === rows.length - 1 && j === n ? ', end of pattern' : ''}` }));
+    const atEnd = k % 2 === 1, e = atEnd ? len : 0, d = atEnd ? 1 : -1, end = r => r[atEnd ? r.length - 1 : 0][1], out = Math.max(end(rows[k - 1]), end(rows[k])) + 1, say = `Teardrop turn ${k}: away from the ridge, reverse course and descend`;
+    [[e + d * 0.75, out], [e + d * 1.5, out], [e + d * 1.5, end(rows[k])]].forEach((p, j) => pts.push({ name: `TP${k}${'ABC'[j]}`, pass: k, xy: xy(...p), desc: say }));
+    const order = [...rows[k]]; if (atEnd) order.reverse();
+    order.forEach((p, j) => pts.push({ name: LETTERS[k - 1] + (j + 1), pass: k, along: k, xy: xy(...p), desc: `Pass ${k} of ${rows.length - 1} along the ${feet(levels[k])} ft contour${k === rows.length - 1 && j === order.length - 1 ? ', end of pattern' : ''}` }));
   }
-  return contourPlan(v, pts, f0, rows.map((_, k) => z0 - k * v.step), `The highest ground along the ridge is ${feet(z0)} ft. ${rows.length - 1} ${rows.length === 2 ? 'pass' : 'passes'} on the ${v.side === 'L' ? 'left' : 'right'} side, ${v.step} ft apart.`, more, [{ pos: 'a', label: 'Start' }, { pos: 'b', label: 'End' }]);
+  return contourPlan(v, pts, f0, levels, lines, `The highest ground along the ridge is ${feet(z0)} ft. ${rows.length - 1} ${rows.length === 2 ? 'pass' : 'passes'} on the ${v.side === 'L' ? 'left' : 'right'} side, on the ${listed(levels.slice(1).map(feet))} ft ${rows.length === 2 ? 'contour' : 'contours'}.`, more, [{ pos: 'a', label: 'Start' }, { pos: 'b', label: 'End' }]);
 }
-
+/* Any points, in the order picked. The path shows at once, and the altitudes follow when the terrain has loaded. */
+function ownSearch(v) {
+  if (v.pts.length < 2) return { error: `${v.pts.length ? 'Pick at least 2 points' : 'Choose Pick points on map'}, then ${touch ? 'tap' : 'click'} each waypoint in the order you will fly it.`, clear: true };
+  const wait = terrainNeeded(v.pts, 0.5), warn = wait ? [wait.error.replace('there is no contour path', 'there are no altitudes').replace('That area is too large. Use a smaller distance or a shorter ridge.', 'These points cover too large an area to check the ground, so there are no altitudes.')] : [];
+  const points = chain(v.pts.map((p, i) => ({ ...p, name: 'WP' + (i + 1), desc: `Waypoint ${i + 1} of ${v.pts.length}` })));
+  let text = '';
+  if (!wait) {
+    points.forEach(p => { const z = p.next == null ? NaN : highest(p, points[p.next]); if (Number.isFinite(z)) { p.alt = Math.ceil((z + v.agl) / 10) * 10; p.desc += `, highest ground on the next leg ${feet(z)} ft, fly ${feet(p.alt)} ft MSL`; } });
+    const { side } = clearanceOf(points), alts = points.map(p => p.alt).filter(Number.isFinite);
+    if (alts.length < points.length - 1) warn.push('Part of the path has no terrain data, so those legs have no altitude.');
+    if (side.ft < 0) warn.push(`Within 0.25 NM of the path, the ground rises above your altitude near ${side.name}.`);
+    if (alts.length) text = ` Altitudes run from ${feet(alts.reduce((a, b) => Math.min(a, b)))} to ${feet(alts.reduce((a, b) => Math.max(a, b)))} ft MSL, which is ${feet(v.agl)} ft above the highest ground under each leg. The terrain data does not show trees, towers or wires.`;
+  }
+  return { points, variation: magVar(v), handles: [], warn: warn.join(' '), drag: true, summary: `${points.length} points and ${total(points).toFixed(1)} NM in total.${text}` };
+}
 /* A short name goes in front of the point names, so that searches loaded together do not clash in ForeFlight. It may be left blank. */
 for (const [id, tag] of Object.entries({ sector: 'S1', route: 'R1', creeping: 'C1', universal: 'U1', square: 'E1', photo: 'P1', polygon: 'G1', contour: 'T1' }))
   SEARCHES[id].fields.push(text('tag', 'Short name for this search in ForeFlight (optional)', tag, { wide: true }));
@@ -916,7 +1066,7 @@ const checked = (id, data) => id === 'route' && data && !data.n ? checked(id, co
   if (id === 'polygon' && f.k === 'dir' && data?.hdg && !data.dir && data.p0Lat) return ['dir', 'own'];                 // from before tracks followed the longest side
   if (id === 'photo' && f.k === 'range' && data?.dist && !data.range) return ['range', 'custom'];      // a link from before the distance list
   const x = data?.[f.k];
-  return [f.k, typeof x === 'string' && x.length <= 200 && (f.type !== 'select' || Object.keys(f.options).includes(x)) ? x : f.def];
+  return [f.k, typeof x === 'string' && x.length <= (f.long || 200) && (f.type !== 'select' || Object.keys(f.options).includes(x)) ? x : f.def];
 }));
 const savedSearches = () => { const a = store.get('saved'); return Array.isArray(a) ? a.filter(s => s && isSearch(s.id) && typeof s.name === 'string') : []; };
 const NO_STORE = 'This browser is not letting the planner save. Tap Share to copy a link that keeps this search.';
@@ -956,7 +1106,7 @@ function tapTwice(b, ask, run, key = '1') {
   if (b.armed === key) { reset(); return run(); }
   reset(); b.usual = b.textContent; b.armed = key; b.textContent = ask; b.timer = setTimeout(reset, 3000);
 }
-const hasPlaces = () => SEARCHES[current].fields.some(f => (f.type === 'lat' || f.type === 'lon') && entries[current][f.k].trim());
+const hasPlaces = () => SEARCHES[current].fields.some(f => ['lat', 'lon', 'list'].includes(f.type) && entries[current][f.k].trim());
 function drawSaved() {
   const list = savedSearches();
   $('savedCount').textContent = list.length ? ` (${list.length})` : '';
@@ -978,7 +1128,7 @@ function openLink() {
 }
 
 /* ================= Map ================= */
-let map, layers, handleLayer, onChart = false, tags = [], arrows = [];
+let map, layers, handleLayer, onChart = false, tags = [], arrows = [], baseFor = () => {};
 if (window.L) {
   const esri = name => L.tileLayer(`https://server.arcgisonline.com/ArcGIS/rest/services/${name}/MapServer/tile/{z}/{y}/{x}`,
     { maxZoom: 19, attribution: 'Tiles &copy; Esri and its data providers' });
@@ -994,15 +1144,24 @@ if (window.L) {
     if (g.getImageData(0, 0, 32, 32).data.every(v => v > 245)) tile.style.visibility = 'hidden';
   });
   const terminal = L.layerGroup([faa('VFR_Sectional', 8), tac]);
+  // Contour lines every 20 or 40 ft in the United States.
+  const usgs = L.tileLayer('https://basemap.nationalmap.gov/arcgis/rest/services/USGSTopo/MapServer/tile/{z}/{y}/{x}', { maxNativeZoom: 16, maxZoom: 19, attribution: 'USGS The National Map' });
   map = L.map('map', { layers: [satellite], maxZoom: 19, zoomSnap: 0.5 }).setView([39.5, -98.35], 4);
   L.control.layers({
     'Satellite with roads': satellite, 'Satellite only': esri('World_Imagery'), 'Streets': esri('World_Street_Map'),
-    'Topographic': esri('World_Topo_Map'), 'FAA VFR sectional': sectional, 'FAA terminal area chart': terminal
+    'USGS topographic (US)': usgs, 'Topographic (worldwide)': esri('World_Topo_Map'), 'FAA VFR sectional': sectional, 'FAA terminal area chart': terminal
   }, null, { collapsed: touch || innerWidth <= 900 }).addTo(map);
   L.control.scale().addTo(map);
   layers = L.layerGroup().addTo(map);
   handleLayer = L.layerGroup().addTo(map);
+  // The contour search opens on the USGS map and the others on satellite, until the user picks a map.
+  let mapPicked = false, swapping = false;
+  baseFor = id => {
+    const want = id === 'contour' ? usgs : satellite; if (mapPicked || map.hasLayer(want)) return;
+    swapping = true; map.removeLayer(want === usgs ? satellite : usgs); want.addTo(map); swapping = false;
+  };
   map.on('baselayerchange', ({ layer }) => {
+    if (!swapping) mapPicked = true;
     const was = onChart;
     onChart = layer === sectional || layer === terminal;
     $('chartMsg').hidden = !onChart;
@@ -1012,7 +1171,7 @@ if (window.L) {
   matchMedia('(orientation: portrait)').addEventListener('change', () => setTimeout(() => { map.invalidateSize({ animate: false }); fitMap(); }, 300));
   map.on('click', e => {
     if (!picking) return;
-    if (corners) { corners.push(e.latlng); if (corners.length === MAX_CORNERS) finishCorners(); else drawCorners(); return; }
+    if (corners) { corners.push(e.latlng); if (corners.length === (current === 'contour' ? MAX_OWN : MAX_CORNERS)) finishCorners(); else drawCorners(); return; }
     const p = picking; setPicking(null); movePlace(p, e.latlng); update({ fit: false });
     // Around a polygon, go straight on to the next corner that is still blank.
     const next = current === 'polygon' && SEARCHES.polygon.fields.find(f => f.pos && f.when(entries.polygon) && !entries.polygon[f.pos + 'Lat'].trim());
@@ -1074,10 +1233,15 @@ function drawPath() {
     L.polygon(plan.outline.map(latLng), { color: '#0a0f14', weight: 5, fill: false, interactive: false }).addTo(layers);
     L.polygon(plan.outline.map(latLng), { color: '#fff', weight: 2, dashArray: '8 8', fillColor: '#fff', fillOpacity: 0.08, interactive: false }).addTo(layers);
   }
-  L.polyline(legs.map(line), { color: '#0a0f14', weight: 9, interactive: false }).addTo(layers);
+  plan.contours?.forEach(c => {
+    L.polyline(c.map(latLng), { color: '#fff', weight: 5, opacity: 0.6, interactive: false }).addTo(layers);
+    L.polyline(c.map(latLng), { color: '#f26b00', weight: 2.5, interactive: false }).addTo(layers);
+  });
+  const fat = plan.contours ? 3 : 5;                       // a thinner path, so the contour under it can be seen
+  L.polyline(legs.map(line), { color: '#0a0f14', weight: fat + 4 - (fat < 5), interactive: false }).addTo(layers);
   legs.sort((a, b) => (a === active) - (b === active)).forEach(i => {          // active leg last, so it is on top
     const color = cssColor(i === active ? '--active' : '--route'), [a, b] = line(i), t = pts[i].arrow ?? 0.5;
-    L.polyline([a, b], { color, weight: 5, lineCap: 'butt', interactive: !touch }).on('click', () => { if (!picking) setActive(i); }).addTo(layers);
+    L.polyline([a, b], { color, weight: fat, lineCap: 'butt', interactive: !touch }).on('click', () => { if (!picking) setActive(i); }).addTo(layers);
     if (touch) L.polyline([a, b], { opacity: 0, weight: 28 }).on('click', () => { if (!picking) setActive(i); }).addTo(layers);
     const m = L.marker([a[0] + (b[0] - a[0]) * t, a[1] + (b[1] - a[1]) * t], { interactive: false, icon: L.divIcon({ className: 'arrow', iconSize: [22, 22],
       html: `<svg width="22" height="22" viewBox="0 0 24 24" style="transform:rotate(${bearing(pts[i], pts[pts[i].next])}deg)"><path d="M12 2 21 20 12 16 3 20Z" fill="${color}" stroke="#0a0f14" stroke-width="2"/></svg>` }) }).addTo(layers);
@@ -1086,10 +1250,17 @@ function drawPath() {
   const end = pts[active]?.next;
   pts.forEach((p, i) => {
     if (p.plain) return;
-    const on = i === end;
-    const m = L.marker(latLng(p), { title: p.name, icon: L.divIcon({ className: '', html: `<div class="hit"><div class="dia${on ? ' on' : ''}"></div></div>`, iconSize: touch ? [36, 36] : [14, 14] }) })
+    const on = i === end, drag = !!plan.drag && !p.fixed;
+    const m = L.marker(latLng(p), { title: drag ? `Drag to move ${p.name}` : p.name, draggable: drag, icon: L.divIcon({ className: '', html: `<div class="hit"><div class="dia${on ? ' on' : ''}"></div></div>`, iconSize: touch ? [36, 36] : drag ? [24, 24] : [14, 14] }) })
       .bindTooltip(esc(p.name), { permanent: true, direction: 'right', offset: [10, 0], className: 'tag' })
       .on('click', () => { if (!picking) setActive(i); }).addTo(layers);
+    if (drag) {
+      const ends = [i - 1, p.next].filter(k => pts[k]).map(k => latLng(pts[k])); let band = null;
+      m.on('drag', e => {                                  // a dashed preview of the legs that change
+        const lines = ends.map(q => [q, e.target.getLatLng()]);
+        if (band) band.setLatLngs(lines); else band = L.polyline(lines, { color: cssColor('--active'), weight: 3, dashArray: '6 6', interactive: false }).addTo(layers);
+      }).on('dragend', e => movePoint(i, e.target.getLatLng()));
+    }
     tags.push({ m, first: i === active || on });
   });
   declutter();
@@ -1129,15 +1300,33 @@ function fitMap() {
 let corners = null;
 function drawCorners() {
   layers.clearLayers(); handleLayer.clearLayers(); tags = []; arrows = [];
+  if (current === 'contour') return drawOwn();
   L.polygon(corners, { color: '#0a0f14', weight: 6, fill: false, interactive: false }).addTo(layers);
   L.polygon(corners, { color: '#fff', weight: 3, dashArray: '8 8', fillOpacity: 0.12, fillColor: '#fff', interactive: false }).addTo(layers);
   corners.forEach((c, i) => L.marker(c, { interactive: false, icon: L.divIcon({ className: '', html: `<div class="handle"><b>${i + 1}</b></div>`, iconSize: [0, 0] }) }).addTo(layers));
   const n = corners.length, b = document.querySelector('.pick[data-pos="all"]');
   if (b) b.textContent = n < 3 ? 'Cancel' : `Done (${n} corners)`;
-  say(`${touch ? 'Tap' : 'Click'} corner ${n + 1} on the map, going around the edge.${n ? ' Undo removes the last one.' : ''}${n < 3 ? '' : ` Choose Done when you have them all, up to ${MAX_CORNERS}.`}`);
+  guide(`${touch ? 'Tap' : 'Click'} corner ${n + 1} on the map, going around the edge.${n ? ' Undo removes the last one.' : ''}${n < 3 ? '' : ` Choose Done when you have them all, up to ${MAX_CORNERS}.`}`);
+  $('undo').disabled = !n;
+}
+/* Below the button, so that the button does not move when the text appears. */
+const guide = text => { $('pickNote').textContent = text; };
+/* The same for the contour search's own points: an open path, starting with the points it already has. */
+function drawOwn() {
+  L.polyline(corners, { color: '#0a0f14', weight: 6, interactive: false }).addTo(layers);
+  L.polyline(corners, { color: cssColor('--route'), weight: 3, interactive: false }).addTo(layers);
+  corners.forEach((c, i) => L.marker(c, { interactive: false, icon: L.divIcon({ className: '', html: `<div class="hit"><div class="dia${i === corners.length - 1 ? ' on' : ''}"></div></div>`, iconSize: [14, 14] }) })
+    .bindTooltip('WP' + (i + 1), { permanent: true, direction: 'right', offset: [8, 0], className: 'tag' }).addTo(layers));
+  const n = corners.length, b = document.querySelector('.pick[data-pos="all"]');
+  if (b) b.textContent = n < 2 ? 'Cancel' : `Done (${n} points)`;
+  guide(`${touch ? 'Tap' : 'Click'} waypoint ${n + 1} on the map.${n ? ' Undo removes the last one.' : ''}${n < 2 ? '' : ' Choose Done when you have them all.'}`);
   $('undo').disabled = !n;
 }
 function finishCorners() {
+  if (current === 'contour') {
+    const e = entries.contour, l = corners.map(c => { const w = c.wrap(); return c.line || pointLine({ lat: w.lat, lon: w.lng }); });
+    corners = null; setPicking(null); e.pts = l.join('\n'); say(''); remember(); drawForm(); return update({ fit: 'keep' });
+  }
   const list = corners, e = entries.polygon; corners = null; setPicking(null);
   e.n = String(list.length); if (+e.start > list.length) e.start = '1';
   for (let i = 0; i < MAX_CORNERS; i++) { const w = list[i]?.wrap(); e[`p${i}Lat`] = w ? formatCoord(w.lat, true) : ''; e[`p${i}Lon`] = w ? formatCoord(w.lng, false) : ''; }
@@ -1149,12 +1338,23 @@ function setPicking(pos) {
     if (plan) drawPath(); drawHandles();
   }
   picking = pos;
+  if (pos !== 'all' && $('pickNote')) $('pickNote').textContent = '';
   $('map').classList.toggle('picking', !!pos);
-  document.querySelectorAll('.pick').forEach(b => { const on = b.dataset.pos === pos; b.setAttribute('aria-pressed', on); b.textContent = on ? (touch ? 'Tap the map' : 'Click the map') : b.dataset.pos === 'all' ? 'Pick all corners on map' : 'Pick on map'; });
-  if (pos === 'all') { corners = []; drawCorners(); }
+  document.querySelectorAll('.pick').forEach(b => { const on = b.dataset.pos === pos; b.setAttribute('aria-pressed', on); b.textContent = on ? (touch ? 'Tap the map' : 'Click the map') : b.dataset.pos === 'all' ? allText() : 'Pick on map'; });
+  if (pos === 'all') {
+    corners = [];
+    if (current === 'contour') {                           // keep each line as typed, so that adding points does not move the others
+      const { list, err } = readPoints(entries.contour.pts), lines = entries.contour.pts.split('\n').filter(l => l.trim());
+      if (err) { corners = null; setPicking(null); return say(err); }
+      corners = list.map((p, i) => Object.assign(L.latLng(p.lat, near(p.lon, list[0].lon)), { line: lines[i] }));
+    }
+    drawCorners();
+  }
 }
+const allText = () => current !== 'contour' ? 'Pick all corners on map' : entries.contour.pts.trim() ? 'Add more points on map' : 'Pick points on map';
 function movePlace(pos, ll) {
   say('');
+  if (current === 'contour') entries.contour.moves = $('f-moves').value = '';
   const w = ll.wrap();
   [['Lat', formatCoord(w.lat, true)], ['Lon', formatCoord(w.lng, false)]].forEach(([s, t]) => { entries[current][pos + s] = t; $('f-' + pos + s).value = t; });
 }
@@ -1162,7 +1362,10 @@ function movePlace(pos, ll) {
 /* ================= Panel ================= */
 function drawForm() {
   const cell = f => {
-    if (f.type === 'all') return map ? '<button type="button" class="pick wide" data-pos="all" aria-pressed="false">Pick all corners on map</button>' : '';
+    if (f.type === 'all') return map ? `<button type="button" id="f-all" class="pick wide" data-pos="all" aria-pressed="false">${allText()}</button><p class="hint wide" id="pickNote" role="status" style="margin:0"></p>` : '';
+    if (f.type === 'reset') return '<button type="button" id="resetMoves" class="wide" hidden></button>';
+    if (f.type === 'hidden') return `<input type="hidden" id="f-${f.k}" data-k="${f.k}" value="${esc(entries[current][f.k])}">`;
+    if (f.type === 'list') return `<label class="wide">${f.label}<textarea id="f-${f.k}" data-k="${f.k}" rows="6" autocomplete="off" spellcheck="false" placeholder="42 51.67N, 72 06.50W" aria-describedby="f-${f.k}-e">${esc(entries[current][f.k])}</textarea><span class="err" id="f-${f.k}-e"></span></label>`;
     if (f.type === 'sub') return `<div class="sub"><b>${f.title}</b>${map ? `<button type="button" class="pick" data-pos="${f.pos}" aria-pressed="false">Pick on map</button>` : ''}</div>`;
     const val = entries[current][f.k], id = 'f-' + f.k;
     const input = f.type === 'select'
@@ -1179,12 +1382,13 @@ function drawForm() {
     html += cell(f);
   }
   $('form').innerHTML = html + (pos ? '</div>' : '');
-  if (kbOn) $('form').querySelectorAll('input').forEach(kbPrepare);
+  if (kbOn) $('form').querySelectorAll('input:not([type=hidden])').forEach(kbPrepare);
 }
 function readForm() {
   const v = {}, own = entries[current].mvMode === 'manual'; let ok = true, blank = false;
   const shown = f => !f.when || f.when(entries[current]);
   for (const f of SEARCHES[current].fields) {
+    if (f.type === 'all') { if ($('f-all')) $('f-all').hidden = !shown(f); continue; }
     if (f.when) (f.k ? $('f-' + f.k).closest('label') : $(`f-${f.pos}-sub`)).hidden = !shown(f);
     if (!f.k || !shown(f)) continue;
     if (f.upTo) {                                          // list only the choices that exist, such as the corners in use
@@ -1194,6 +1398,11 @@ function readForm() {
       s.value = entries[current][f.k];
     }
     const raw = entries[current][f.k].trim(); let err = '';
+    if (f.type === 'hidden') { v[f.k] = raw; continue; }
+    if (f.type === 'list') {
+      const r = readPoints(raw); v[f.k] = r.list; $(`f-${f.k}-e`).textContent = r.err || ''; $('f-' + f.k).setAttribute('aria-invalid', !!r.err);
+      if (r.err) ok = false; continue;
+    }
     if (f.type === 'lat' || f.type === 'lon') {
       if (!raw) { v[f.k] = null; if (!f.optional) blank = true; }
       else { const r = parseCoord(raw, f.type === 'lat'); v[f.k] = r.v; err = r.err || ''; }
@@ -1205,7 +1414,7 @@ function readForm() {
     if (err) ok = false;
   }
   // Variation comes from the first place in the search, for today's date.
-  const at = SEARCHES[current].fields.find(f => f.pos && shown(f)).pos, lat = v[at + 'Lat'], lon = v[at + 'Lon'];
+  const at = SEARCHES[current].fields.find(f => f.pos && shown(f))?.pos, lat = at ? v[at + 'Lat'] : v.pts[0]?.lat, lon = at ? v[at + 'Lon'] : v.pts[0]?.lon;
   const calc = $('f-mvMode') && lat != null && lon != null ? magneticVariation(lat, lon) : null;
   if ($('f-mvMode')) $('f-mvMode').options[0].textContent = calc == null ? 'Automatic' : `Automatic (${varText(calc)})`;
   if (!own && calc != null) { v.mv = Math.round(Math.abs(calc) * 10) / 10; v.mvDir = calc < 0 ? 'W' : 'E'; }
@@ -1268,7 +1477,8 @@ function update({ fit = true, handles = true } = {}) {
   }
   $('warn').textContent = notes.filter(Boolean).join(' ');
   for (const f of SEARCHES[current].fields) if (f.k === 'dir' && f.type === 'select') for (const o of $('f-dir').options) o.textContent = next?.labels?.dir[o.value] || f.options[o.value];
-  if (bad) { if (first) { clearPlan(); if (handles) drawHandles(); } return; }
+  if ($('resetMoves')) { const n = next?.moved || 0; $('resetMoves').hidden = !n; $('resetMoves').textContent = n === 1 ? 'Put the moved point back' : `Put the ${n} moved points back`; }
+  if (bad) { if (first || next?.clear) { clearPlan(); if (handles) drawHandles(); } return; }
   if (next.sync) {                                         // boxes that follow from the others, such as the start corner
     for (const [k, x] of Object.entries(next.sync)) { entries[current][k] = x; $('f-' + k).value = x; }
     undoState = null; autosave();
@@ -1284,7 +1494,7 @@ function update({ fit = true, handles = true } = {}) {
   drawPack();
   drawTable();
   if (handles) drawHandles();
-  if (fit || first) fitMap();
+  if (fit !== 'keep' && (fit || first)) fitMap();
   drawPath();
   $('elevMsg').textContent = 'Loading elevations…';
   elevTimer = setTimeout(loadElevations, 500);
@@ -1293,7 +1503,7 @@ function show(id) {
   current = id; active = 0; plan = null;
   setPicking(null);
   $('searchType').value = id;
-  drawForm(); update();
+  baseFor(id); drawForm(); update();
 }
 /* Elevations: AWS terrain tiles first, then Open-Meteo (the workbook's source) if they fail. */
 const elevCache = new Map(), elevId = w => w.lat.toFixed(6) + ',' + w.lon.toFixed(6);
@@ -1371,13 +1581,14 @@ $('form').addEventListener('input', e => {
   }
   say(''); autosave();
   clearTimeout(entryTimer); entryTimer = 0;
-  if (/L(at|on)$/.test(k) && !/[NSEW]\s*$/i.test(e.target.value)) {
+  if (k === 'pts' || (/L(at|on)$/.test(k) && !/[NSEW]\s*$/i.test(e.target.value))) {
     entryTimer = setTimeout(commit, 1500);
     document.querySelectorAll('.exports button, #copyLink').forEach(b => { b.disabled = true; });      // the plan is out of date until then
   } else update();
 });
 $('form').addEventListener('focusout', commit);
 $('form').addEventListener('click', e => { const b = e.target.closest('.pick'); if (b) { if (corners?.length > 2 && b.dataset.pos === 'all') finishCorners(); else setPicking(picking === b.dataset.pos ? null : b.dataset.pos); } });
+$('form').addEventListener('click', e => { if (e.target.id === 'resetMoves') { entries.contour.moves = $('f-moves').value = ''; say(''); update({ fit: false }); } });
 addEventListener('keydown', e => { if (e.key === 'Escape') { setPicking(null); if (!$('savedBox').hidden) { showSaved(false); $('savedBtn').focus(); } } });
 $('wps').onclick = e => { const tr = e.target.closest('tr'); if (tr) setActive(+tr.dataset.i); };
 $('elevRetry').onclick = loadElevations;
@@ -1522,7 +1733,7 @@ const KB = {
   abc: ['1 2 3 4 5 6 7 8 9 0 °', 'Q W E R T Y U I O P back', 'A S D F G H J K L next', 'shift Z X C V B N M . / shift', `num space ' " hide`],
   num: ['1 2 3 N S back', '4 5 6 E W next', '7 8 9 . , -', `abc 0 ° ' " hide`]
 };
-const kbInputs = () => [...$('form').querySelectorAll('input')].filter(i => !i.closest('[hidden]'));
+const kbInputs = () => [...$('form').querySelectorAll('input:not([type=hidden])')].filter(i => !i.closest('[hidden]'));
 const kbIsCoord = () => /L(at|on)$/.test(kbField?.dataset.k);
 function kbDraw() {
   const svg = d => `<svg viewBox="0 0 24 24" aria-hidden="true"><path d="${d}"/></svg>`, last = kbInputs().pop() === kbField;
@@ -1578,7 +1789,7 @@ const kbLabel = () => { $('kbMode').textContent = kbOn ? 'System Keyboard' : 'Av
 function kbSetMode(aviation) {
   kbOn = aviation; kbLabel();
   try { localStorage.setItem('keyboard', aviation ? 'aviation' : 'system'); } catch (e) { /* storage is off */ }
-  $('form').querySelectorAll('input').forEach(kbPrepare);
+  $('form').querySelectorAll('input:not([type=hidden])').forEach(kbPrepare);
 }
 function kbPrepare(i) {
   const usual = SEARCHES[current].fields.find(f => f.k === i.dataset.k).type === 'num' ? 'decimal' : 'text';
