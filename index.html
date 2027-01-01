@@ -610,13 +610,14 @@ SEARCHES.polygon = {
     }
     const lo = Math.min(...q.map(p => p.t)), hi = Math.max(...q.map(p => p.t)), width = hi - lo;
     if (width < 0.02) return { error: 'The corners are in a straight line on this heading, so there is no area to search.' };
-    const edge = q[L].t, reach = Math.max(hi - edge, edge - lo), count = own ? Math.max(1, Math.ceil(width / v.space - 0.001)) : Math.ceil(reach / v.space - 0.02) + 1, gap = own ? width / count : v.space;
+    const sweep = own ? (q[k0].t - lo <= hi - q[k0].t ? 1 : -1) : hi - q[L].t >= q[L].t - lo ? 1 : -1, fit = own && !v.onEdge;      // fit: start half a space inside and close up
+    const edge = own ? (sweep > 0 ? lo : hi) : q[L].t, reach = Math.max(hi - edge, edge - lo), count = fit ? Math.max(1, Math.ceil(width / v.space - 0.001)) : Math.ceil(reach / v.space - 0.02) + 1, gap = fit ? width / count : v.space;
     if (count > 100) return { error: `That needs ${count} tracks. Increase the track spacing to stay within 100.` };
-    const sweep = own ? (q[k0].t - lo <= hi - q[k0].t ? 1 : -1) : hi - edge >= edge - lo ? 1 : -1, tracks = [];
+    const tracks = [];
     for (let k = 0; k < count; k++) {
-      const t = own ? (sweep > 0 ? lo : hi) + sweep * (k + 0.5) * gap : edge + sweep * k * gap, a = [];
+      const t = fit ? (sweep > 0 ? lo : hi) + sweep * (k + 0.5) * gap : edge + sweep * k * gap, a = [];
       // The strip. The last track along the longest side may be past the area, so it takes its length from what it has just passed.
-      let near = -gap / 2; if (!own && k === count - 1) near = Math.min(near, reach - k * gap - gap / 2);
+      let near = -gap / 2; if (!fit && k === count - 1) near = Math.min(near, reach - k * gap - gap / 2);
       const strip = [t + sweep * near, t + sweep * gap / 2], inStrip = x => (x - strip[0]) * sweep >= -1e-9 && (x - strip[1]) * sweep <= 1e-9;
       q.forEach((p, i) => {
         const r = q[(i + 1) % n];
@@ -637,7 +638,7 @@ SEARCHES.polygon = {
       pts.push({ name: 'TPA' + j, desc: `Turn Point A${j}: turn ${way} to ${mag(cross)} for ${nm(gap)}`, ...back(a, s.t) }, { name: 'TPB' + j, desc: `Turn Point B${j}: turn ${way} to ${mag(on + 180)} for CSP${j + 1}`, ...back(a, x.t) });
     });
     const points = chain(pts), far = c => distance(c, points[1]), best = cs.reduce((m, c, i) => far(c) < far(cs[m]) - 0.01 ? i : m, k0);
-    return { points, variation: mv, outline: cs, best, heading: h, handles: cs.map((c, i) => ({ pos: 'p' + i, label: `Corner ${i + 1}` })),
+    return { points, variation: mv, outline: cs, best, heading: h, count, sweep, past: (count - 1) * gap - reach, handles: cs.map((c, i) => ({ pos: 'p' + i, label: `Corner ${i + 1}` })),
       summary: `${count} ${count === 1 ? 'track' : 'tracks'}, ${nm(gap)} apart${v.space - gap > 0.005 ? ` (closed up from ${nm(v.space)} so they fit the area evenly)` : ''}.${own ? '' : ` The first is on the longest side${(count - 1) * gap - reach > 0.005 ? `, and the last is ${nm((count - 1) * gap - reach)} past the area` : ''}.`} ${total(points).toFixed(1)} NM in total including the IP.`,
       labels: { dir: Object.fromEntries([['a', L, (L + 1) % n, along], ['b', (L + 1) % n, L, along + 180]].map(([k, i, j, b]) => [k, `Longest side, Corner ${i + 1} to ${j + 1} (${mag(b)})`])) },
       warn: !own ? (width - reach > gap / 2 + 0.01 ? 'Part of the area is on the other side of the longest side, so these tracks miss it. Enter your own heading to cover it all.' : '') : best !== k0 ? `On this heading the first track starts nearest Corner ${best + 1}, not Corner ${k0 + 1}. To start at Corner ${k0 + 1}, try a heading of ${String(Math.round(mod(v.hdg + 180)) || 360).padStart(3, '0')}.` : '' };
@@ -677,7 +678,7 @@ function readGrid(text) {
 }
 
 /* ================= Grid =================
-   Parallel tracks over an area whose edges run north-south and east-west. The first track lies on the edge at the entry corner, and the
+   Parallel tracks that run north-south or east-west over the area inside four corners. In a square area the first track lies on the edge at the entry corner, and the
    rest step across at the exact spacing, so the last one is at or past the far edge. */
 const GRID_CORNERS = { ne: 'Northeast', se: 'Southeast', sw: 'Southwest', nw: 'Northwest' };
 SEARCHES.grid = {
@@ -695,13 +696,15 @@ SEARCHES.grid = {
   ],
   /* The heading that goes along the grid from this corner. */
   axis: v => v.legs === 'EW' ? (v.start[1] === 'E' ? 270 : 90) : v.start[0] === 'N' ? 180 : 360,
-  /* The corners stay square to each other: each shares its latitude with one neighbor and its longitude with the other. */
-  lineUp(e, k) {
-    const p = k.slice(0, 2), part = k.slice(2), twin = part === 'Lat' ? p[0] + (p[1] === 'e' ? 'w' : 'e') : (p[0] === 'n' ? 's' : 'n') + p[1];
-    e[twin + part] = e[k]; e.grid = '';
+  /* Two opposite corners are enough: a blank box takes the value of the corner beside it. Filled-in corners move on their own. */
+  fillBlanks(e) {
+    let filled = false;
+    for (const [a, b, part] of [['ne', 'nw', 'Lat'], ['se', 'sw', 'Lat'], ['ne', 'se', 'Lon'], ['nw', 'sw', 'Lon']]) for (const [from, to] of [[a, b], [b, a]])
+      if (!e[to + part].trim() && e[from + part].trim() && !parseCoord(e[from + part], part === 'Lat').err) { e[to + part] = e[from + part]; filled = true; }
+    return filled;
   },
   edited(e, k) {
-    if (/^[ns][ew]L(at|on)$/.test(k)) return this.lineUp(e, k);
+    if (/^[ns][ew]L(at|on)$/.test(k)) { e.grid = ''; return; }
     if (k === 'hdg') e.own = '1';
     if (k === 'start' || k === 'legs') { e.own = ''; if (e.ref === 'T') e.hdg = String(this.axis(e)); }
     if (k !== 'grid') return;
@@ -711,18 +714,22 @@ SEARCHES.grid = {
   compute(v) {
     const mv = magVar(v), mag = b => crs3(b - mv) + '°M', nm = x => +x.toFixed(2) + ' NM', axis = this.axis(v), typed = mod(v.ref === 'M' ? v.hdg + mv : v.hdg);
     const north = v.neLat, south = v.swLat, east = v.neLon, width = mod(east - v.swLon), west = east - width;
-    if (Math.abs(v.nwLat - north) + Math.abs(v.seLat - south) + Math.abs(v.seLon - east) + Math.abs(v.nwLon - v.swLon) > 1e-4) return { error: 'The corners are not square to each other. Enter the grid number or the corners again.' };
-    if (north - south < 0.0005) return { error: 'The north corners must be north of the south corners.' };
-    if (width < 0.0005 || width > 90) return { error: 'The east corners must be east of the west corners.' };
+    const square = Math.abs(v.nwLat - north) + Math.abs(v.seLat - south) + Math.abs(v.seLon - east) + Math.abs(v.nwLon - v.swLon) < 1e-4, angled = v.own && Math.abs(mod(typed - axis + 180) - 180) > 0.6;
+    if (square && north - south < 0.0005) return { error: 'The north corners must be north of the south corners.' };
+    if (square && (width < 0.0005 || width > 90)) return { error: 'The east corners must be east of the west corners.' };
     const cs = Object.keys(GRID_CORNERS).map(p => ({ lat: v[p + 'Lat'], lon: v[p + 'Lon'] })), handles = Object.entries(GRID_CORNERS).map(([pos, name]) => ({ pos, label: name }));
     const g = readGrid(v.grid).name, title = g ? `Grid ${g}. ` : '';
-    // A typed heading that is not along the grid: tracks at an angle, worked out like a polygon's.
-    if (v.own && Math.abs(mod(typed - axis + 180) - 180) > 0.6) {
-      const names = Object.values(GRID_CORNERS), box = Object.fromEntries(cs.flatMap((c, i) => [[`p${i}Lat`, c.lat], [`p${i}Lon`, c.lon]]));
-      const r = SEARCHES.polygon.compute({ ...v, ...box, n: '4', dir: 'own', start: String(['NE', 'SE', 'SW', 'NW'].indexOf(v.start) + 1) }); if (r.error) return r;
+    const sync = { own: '', ...(v.own ? {} : { hdg: String(v.ref === 'M' ? Math.round(mod(axis - mv)) || 360 : axis) }) };
+    // Corners moved out of square, or a typed heading that is not along the grid: the tracks are worked out like a polygon's.
+    if (!square || angled) {
+      const names = Object.values(GRID_CORNERS).map(n => n.toLowerCase()), box = Object.fromEntries(cs.flatMap((c, i) => [[`p${i}Lat`, c.lat], [`p${i}Lon`, c.lon]]));
+      const r = SEARCHES.polygon.compute({ ...v, ...box, n: '4', dir: 'own', start: String(['NE', 'SE', 'SW', 'NW'].indexOf(v.start) + 1), ...(angled ? {} : { hdg: axis, ref: 'T', onEdge: true }) });
+      if (r.error) return { error: r.error.replace(/Corners (\d) and (\d)/, (_, a, b) => `The ${names[a - 1]} and ${names[b - 1]} corners`).replace('Enter the corners in order around the outside of the area.', 'Move a corner back so that the sides do not cross.') };
+      if (!angled) return { ...r, handles, sync, warn: '',
+        summary: `${r.count} ${v.legs === 'EW' ? 'east-west' : 'north-south'} tracks, ${nm(v.space)} apart, over the area inside the four corners. The first is at the ${v.legs === 'EW' ? (r.sweep > 0) === (axis === 90) ? 'north' : 'south' : (r.sweep > 0) === (axis === 180) ? 'east' : 'west'} end${r.past > 0.05 ? `, and the last is ${nm(r.past)} past the far end` : ''}. ${total(r.points).toFixed(1)} NM in total including the IP.` };
       const along = v.ref === 'M' ? Math.round(mod(axis - mv)) || 360 : axis;
       return { ...r, handles, summary: title + r.summary,
-        warn: `This heading is not along the grid. From the ${GRID_CORNERS[v.start.toLowerCase()].toLowerCase()} corner, ${v.legs === 'EW' ? 'east-west' : 'north-south'} legs start on ${String(along).padStart(3, '0')}. ${r.warn.replace(/Corner (\d)/g, (_, i) => `the ${names[i - 1].toLowerCase()} corner`)}`.trim() };
+        warn: `This heading is not along the grid. From the ${GRID_CORNERS[v.start.toLowerCase()].toLowerCase()} corner, ${v.legs === 'EW' ? 'east-west' : 'north-south'} legs start on ${String(along).padStart(3, '0')}. ${r.warn.replace(/Corner (\d)/g, (_, i) => `the ${names[i - 1]} corner`)}`.trim() };
     }
     const ew = v.legs === 'EW', top = v.start[0] === 'N', right = v.start[1] === 'E', mid = (north + south) / 2, perNm = deg(1 / R), lonPerNm = lat => perNm / Math.cos(rad(lat));
     const across = ew ? (north - south) / perNm : width / lonPerNm(mid), count = Math.max(1, Math.ceil(across / v.space - 0.1)) + 1;
@@ -741,7 +748,7 @@ SEARCHES.grid = {
         { name: 'TPB' + j, desc: `Turn Point B${j}: turn ${way} to ${mag(on + 180)} for CSP${j + 1}`, ...at(j, far, v.turnOff) });
     }
     const points = chain(pts), past = (count - 1) * v.space - across, edge = ew ? (top ? ['north', 'south'] : ['south', 'north']) : right ? ['east', 'west'] : ['west', 'east'];
-    return { points, variation: mv, outline: cs, handles, warn: '', sync: { own: '', ...(v.own ? {} : { hdg: String(v.ref === 'M' ? Math.round(mod(axis - mv)) || 360 : axis) }) },
+    return { points, variation: mv, outline: cs, handles, warn: '', sync,
       summary: `${title}${count} tracks, ${nm(v.space)} apart. The first is on the ${edge[0]} edge${past > 0.05 ? `, and the last is ${nm(past)} past the ${edge[1]} edge` : `, and the last is on the ${edge[1]} edge`}. ${total(points).toFixed(1)} NM in total including the IP.` };
   }
 };
@@ -1460,8 +1467,11 @@ function movePlace(pos, ll) {
   say('');
   if (current === 'contour') entries.contour.moves = $('f-moves').value = '';
   const w = ll.wrap();
-  [['Lat', formatCoord(w.lat, true)], ['Lon', formatCoord(w.lng, false)]].forEach(([s, t]) => { entries[current][pos + s] = t; $('f-' + pos + s).value = t; if (current === 'grid') SEARCHES.grid.lineUp(entries.grid, pos + s); });
-  if (current === 'grid') for (const k of ['grid', ...Object.keys(GRID_CORNERS).flatMap(c => [c + 'Lat', c + 'Lon'])]) $('f-' + k).value = entries.grid[k];
+  [['Lat', formatCoord(w.lat, true)], ['Lon', formatCoord(w.lng, false)]].forEach(([s, t]) => { entries[current][pos + s] = t; $('f-' + pos + s).value = t; });
+  if (current === 'grid') { entries.grid.grid = ''; SEARCHES.grid.fillBlanks(entries.grid); showCorners(); }
+}
+function showCorners() {
+  for (const k of ['grid', ...Object.keys(GRID_CORNERS).flatMap(c => [c + 'Lat', c + 'Lon'])]) $('f-' + k).value = entries.grid[k];
 }
 
 /* ================= Panel ================= */
@@ -1694,6 +1704,7 @@ $('form').addEventListener('input', e => {
   } else update();
 });
 $('form').addEventListener('focusout', commit);
+$('form').addEventListener('focusout', e => { if (current === 'grid' && /L(at|on)$/.test(e.target.dataset.k) && SEARCHES.grid.fillBlanks(entries.grid)) { showCorners(); update(); } });
 $('form').addEventListener('click', e => { const b = e.target.closest('.pick'); if (b) { if (corners?.length > 2 && b.dataset.pos === 'all') finishCorners(); else setPicking(picking === b.dataset.pos ? null : b.dataset.pos); } });
 $('form').addEventListener('click', e => { if (e.target.id === 'resetMoves') { entries.contour.moves = $('f-moves').value = ''; say(''); update({ fit: false }); } });
 addEventListener('keydown', e => { if (e.key === 'Escape') { setPicking(null); if (!$('savedBox').hidden) { showSaved(false); $('savedBtn').focus(); } } });
